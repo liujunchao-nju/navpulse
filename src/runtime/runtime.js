@@ -343,20 +343,38 @@ export function createAppRuntime(deps = {}) {
     },
 
     async _replaceAllState(legacyPayload) {
-      const obj = legacyPayload && legacyPayload.local ? legacyPayload : { local: legacyPayload || {} };
-      if (this._stLib && typeof this._stLib.importLegacyShape === 'function') {
-        await this._stLib.importLegacyShape(this.storage, obj);
-      } else if (this.storage && typeof this.storage.importLegacyShape === 'function') {
-        await this.storage.importLegacyShape(obj);
-      } else {
-        await this.storage.transact((draft) => {
-          const loc = obj.local || {};
-          ['transactions', 'accounts', 'instruments_extra', 'balances', 'rules', 'quotas', 'alert_events', 'watchlist', 'custom_navs', 'custom_incomes', 'meta_overrides', 'settings'].forEach((k) => {
-            if (loc[k] !== undefined) draft[k] = JSON.parse(JSON.stringify(loc[k]));
-          });
-        });
-      }
-      await this.loadAll({ silent: true });
+      // 恢复/撤销语义：用备份内容原子替换账本集合（非 merge），并通过 _mutateLedger 生成多端同步 diff op
+      const loc = (legacyPayload && legacyPayload.local && typeof legacyPayload.local === 'object')
+        ? legacyPayload.local
+        : (legacyPayload || {});
+      const clone = (v, fallback) => JSON.parse(JSON.stringify(v !== undefined ? v : fallback));
+      await this._mutateLedger((draft) => {
+        const beforeKeys = Object.keys(draft);
+        const preserved = {};
+        // 保留内部同步元字段（如 _field_hlc / _tombstones / _sync_conflicts），其余业务字段按备份覆盖
+        for (const k of beforeKeys) {
+          if (k.startsWith('_') && k !== '_rev') preserved[k] = draft[k];
+        }
+        const defaults = {
+          accounts: [], watchlist: [], instruments_extra: [], custom_navs: {}, custom_incomes: {},
+          transactions: [], balances: [], quotas: [], rules: [], alert_events: [],
+          settings: { notify_channel: 'inapp', theme: 'light', color_scheme: 'cn' },
+          onboarding_dismissed: false, meta_overrides: {}, version: 1,
+        };
+        const next = Object.assign({}, draft, preserved);
+        for (const k of Object.keys(defaults)) {
+          next[k] = clone(loc[k], defaults[k]);
+        }
+        let maxId = 0;
+        for (const arrName of ['transactions', 'accounts', 'rules', 'quotas', 'balances']) {
+          for (const it of (next[arrName] || [])) {
+            const n = Number(it && it.id);
+            if (Number.isFinite(n) && n > maxId) maxId = n;
+          }
+        }
+        next.next_id = Math.max(Number(draft.next_id) || 1, Number(loc.next_id) || 1, maxId + 1);
+        this._replaceDraft(draft, next);
+      });
     },
 
     async loadAll({ silent = true } = {}) {
@@ -517,8 +535,6 @@ export function createAppRuntime(deps = {}) {
     // 统一账本修改入口：基于事务内最新状态计算 + 自动派生增量同步 op 入 outbox + 重算视图
     async _mutateLedger(mutatorFn, { syncKind = 'auto', skipReload = false } = {}) {
       const syncEnabled = !!(this.syncEngine && this.syncCreds && this.syncCreds.vaultId);
-      let enqueuedViaCtx = false;
-      let generatedOps = [];
       let didChange = false;
       const txRes = await this.storage.transact((draft, ctx) => {
         ensureEntityUids(draft);
@@ -529,21 +545,12 @@ export function createAppRuntime(deps = {}) {
         if (JSON.stringify(beforeClean) !== JSON.stringify(afterClean)) {
           didChange = true;
           draft._rev = (Number(draft._rev) || 0) + 1;
-          if (syncEnabled) {
-            const d = diffLocalChanges(beforeClean, draft, { deviceId: this.deviceId });
-            generatedOps = d.ops || [];
-            if (generatedOps.length && ctx && typeof ctx.enqueueOps === 'function') {
-              ctx.enqueueOps(generatedOps);
-              enqueuedViaCtx = true;
-            }
-          }
         }
         return out;
       });
-      if (didChange && syncEnabled && generatedOps.length && !enqueuedViaCtx && this.storage.appendOutbox) {
-        await this.storage.appendOutbox(generatedOps);
-      }
-      if (didChange && syncEnabled && generatedOps.length && this.syncEngine && this.syncEngine.notifyLocalChange) {
+      // outbox 入队统一由同步引擎 syncOnce 内的 shadow diff（computeLocalDiffOps）负责，
+      // 避免引擎 diff 与 _mutateLedger 手工 diff 双重入队产生重复操作。
+      if (didChange && syncEnabled && this.syncEngine && this.syncEngine.notifyLocalChange) {
         this.syncEngine.notifyLocalChange();
       }
       if (didChange || !skipReload) {
@@ -1373,7 +1380,7 @@ export function createAppRuntime(deps = {}) {
     // ---------------- 同步 v2（D1 加密增量操作日志） ----------------
     async _importAesKeyFromB64(b64) {
       const raw = b64UrlToBytes(b64);
-      return globalThis.crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+      return globalThis.crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
     },
 
     async _exportAesKeyToB64(key) {
@@ -1391,16 +1398,31 @@ export function createAppRuntime(deps = {}) {
       const sc = await this._getSyncCrypto();
       if (!sc.createSyncEngine) throw new Error('同步客户端引擎模块不可用');
       const self = this;
+      let lastAppliedSeq = -1;
+      let refreshTimer = null;
       const engine = sc.createSyncEngine({
         storage: this.storage,
         fetchImpl: (input, init) => fetch(input, init),
         endpoint: this.syncCreds.endpoint,
+        vaultId: this.syncCreds.vaultId,
         getDEK: () => self.dekKey,
         getDeviceAuth: () => (self.syncCreds ? self.syncCreds.deviceToken : ''),
         deviceId: self.syncCreds.deviceId,
         onStatus: (st) => {
           self.state.sync.statusText = (st && st.message) || (st && st.ok ? '已同步' : '');
           if (st && st.error) self.state.sync.error = st.error;
+          // 引擎后台/自动同步拉取远端新操作落库后，自动刷新视图（不刷新页面）
+          if (st && !st.syncing && st.ok && typeof st.last_seq === 'number') {
+            if (lastAppliedSeq === -1) { lastAppliedSeq = st.last_seq; return; }
+            if (st.last_seq > lastAppliedSeq) {
+              lastAppliedSeq = st.last_seq;
+              if (refreshTimer) clearTimeout(refreshTimer);
+              refreshTimer = setTimeout(() => {
+                refreshTimer = null;
+                self.loadAll({ silent: true }).catch(() => {});
+              }, 150);
+            }
+          }
         },
       });
       this.syncEngine = engine;
@@ -1471,7 +1493,8 @@ export function createAppRuntime(deps = {}) {
 
         // 首次全量上传前，把本地现有账本生成初始操作写入 outbox
         await this._bootstrapOutboxFromCurrentState(passphrase, sc);
-        await this.syncNow({ silent: false });
+        const firstSync = await this.syncNow({ silent: false });
+        if (firstSync && firstSync.ok === false) throw new Error('首次上传未成功：' + (firstSync.error || firstSync.message || '网络异常'));
         this.toast('ok', '已开启端到端加密自动同步！请在其他设备用「配对码/配对链接」加入（不要在新设备先建一个空同步）', { life: 7000 });
         return true;
       } catch (e) {
@@ -1535,14 +1558,8 @@ export function createAppRuntime(deps = {}) {
         this.state.sync.endpoint = endpoint;
 
         await this._startSyncEngine();
+        // 引擎首轮同步会基于空 sync_shadow 自动把本地既有流水生成 put 合并上传，与远端拉取操作 CRDT 收敛（双方独有流水均保留）
         await this.syncNow({ silent: false });
-        // 若本地此前有独立记录，将其差异操作入队同步上去（merge 保留双方）
-        const afterRemote = await this.storage.getState();
-        const preCount = (prevPayload.local.transactions || []).length;
-        if (preCount > 0 && (afterRemote.transactions || []).length === 0) {
-          await this._bootstrapOutboxFromCurrentState('', null);
-          await this.syncNow({ silent: true });
-        }
         await this.loadAll({ silent: true });
         this.toast('ok', '已成功加入多端同步！之后任意一端记账会自动同步到其他端');
         return true;

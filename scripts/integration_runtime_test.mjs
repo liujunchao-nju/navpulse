@@ -82,7 +82,7 @@ async function main() {
   // 4. 删除最新一笔再撤销，市值恢复原值
   const txId = runtime.state.transactions[0].id;
   await runtime.deleteTx(txId);
-  const posAfterDelete = runtime.state.positions.find((p) => p.instrument_id === 'fund:000001').market_value;
+  const posAfterDelete = (runtime.state.positions.find((p) => p.instrument_id === 'fund:000001') || {}).market_value || 0;
   assert.ok(posAfterDelete < 10, 'after deleting only position mv should drop to ~0, got ' + posAfterDelete);
   await runtime.toastMgr.runAction(runtime.state.toasts[runtime.state.toasts.length - 1].id);
   const posAfterUndo = runtime.state.positions.find((p) => p.instrument_id === 'fund:000001').market_value;

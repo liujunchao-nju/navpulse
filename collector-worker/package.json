@@ -1,0 +1,5 @@
+{
+  "name": "navpulse-collector-worker",
+  "private": true,
+  "type": "module"
+}

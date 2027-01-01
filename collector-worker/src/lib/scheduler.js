@@ -1,0 +1,174 @@
+import { bjParts } from './codec.js';
+import { kvGetJson, kvSetBatch, enqueueJobs } from './store.js';
+import { enqueueBootstrap, processSynCodeRequests } from './jobs.js';
+import { SEED_FUNDS, SEED_ICBC } from './seeds.js';
+
+function simpleJob(domain, kind, idTag, payload, priority, nextRunAt = undefined) {
+  const j = { id: `${domain}:${kind}:${idTag}`, domain, kind, payload, priority };
+  if (nextRunAt !== undefined) j.nextRunAt = nextRunAt;
+  return j;
+}
+
+function chunkArray(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+// Scheduler top-up executed on each Cron tick. Uses KV interval gates so idle ticks cost ~2 light SQL reads.
+export async function ensurePeriodicJobs(db, nowMs) {
+  const boot = await kvGetJson(db, 'bootstrap_done', null);
+  let bootstrapQueued = 0;
+  if (!boot) {
+    bootstrapQueued = await enqueueBootstrap(db, nowMs);
+  }
+
+  // Subscription table poll (up to 8 rows; 1 cheap indexed query).
+  const syn = await processSynCodeRequests(db, nowMs, 8);
+
+  const schedRes = await db.prepare(`SELECT k, v FROM col_kv WHERE k LIKE 'sched:%'`).all();
+  const schedMap = new Map();
+  for (const r of schedRes.results || []) schedMap.set(r.k, Number(r.v || 0));
+
+  const bj = bjParts(nowMs);
+  const m = bj.minutes;
+  const isEveningPeak = m >= 17 * 60 + 30; // 17:30-23:59 Beijing
+  const isMorningPeak = m >= 8 * 60 && m < 11 * 60 + 30; // 08:00-11:30 Beijing
+  const isHighFreq = isEveningPeak || isMorningPeak;
+  const isIdleWindow = m >= 30 && m < 7 * 60 + 30; // 00:30-07:30 Beijing
+
+  const kvWrites = [];
+  const newJobs = [];
+  const gate = (key, intervalMs) => {
+    const last = schedMap.get(`sched:${key}`) || 0;
+    if (nowMs - last >= intervalMs) {
+      schedMap.set(`sched:${key}`, nowMs);
+      kvWrites.push([`sched:${key}`, String(nowMs)]);
+      return true;
+    }
+    return false;
+  };
+
+  // 1. Fund cross-section batch: every ~20 min. High-freq windows prioritize active/user pool; idle also catalog chunks.
+  if (gate('fund_val', 20 * 60 * 1000)) {
+    const userFunds = await kvGetJson(db, 'user_codes:fund', []);
+    const activeCodes = Array.from(new Set([...SEED_FUNDS, ...(Array.isArray(userFunds) ? userFunds : [])])).filter((c) => /^\d{6}$/.test(c));
+    for (const chunk of chunkArray(activeCodes, 200)) {
+      newJobs.push(simpleJob('fund_em', 'fund_val_batch', `active_${nowMs}_${chunk[0]}`, { codes: chunk, appendCurves: true }, 18, nowMs));
+    }
+    // Keyset cursor over funds cross_section (2000-friendly LIMIT, no OFFSET).
+    const cursorRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:fund_val_catalog').first();
+    const lastKey = (cursorRow && cursorRow.v) || '';
+    const limitCodes = isHighFreq ? 400 : 600; // 2-3 batches of 200 codes per 20-min round
+    const catRes = await db.prepare(
+      'SELECT provider_key, code FROM col_cross_section WHERE group_name = ? AND provider_key > ? ORDER BY provider_key ASC LIMIT ?',
+    ).bind('funds', lastKey, limitCodes).all();
+    const catRows = catRes.results || [];
+    const fundCodes = catRows.map((r) => String(r.code || r.provider_key.slice(5))).filter((c) => /^\d{6}$/.test(c));
+    for (const chunk of chunkArray(fundCodes, 200)) {
+      newJobs.push(simpleJob('fund_em', 'fund_val_batch', `cat_${nowMs}_${chunk[0]}`, { codes: chunk, appendCurves: false }, isHighFreq ? 35 : 45, nowMs));
+    }
+    const nextCursor = catRows.length === limitCodes ? catRows[catRows.length - 1].provider_key : '';
+    kvWrites.push(['cursor:fund_val_catalog', nextCursor]);
+
+    // Money fund official 7d/wanshou rank pages (pn=100, 8~10 pages cyclic cursor).
+    const piRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:rank_hb_pi').first();
+    let pi = Number(piRow && piRow.v || 1) || 1;
+    const meta = await kvGetJson(db, 'rank_hb_meta', null);
+    const maxPi = Math.max(10, Math.min(20, meta && meta.total ? Math.ceil(meta.total / 100) : 10));
+    for (let i = 0; i < 2; i++) {
+      const page = ((pi - 1 + i) % maxPi) + 1;
+      newJobs.push(simpleJob('fund_em_web', 'rank_hb_page', `p${page}`, { page }, isHighFreq ? 25 : 40, nowMs));
+    }
+    pi = ((pi - 1 + 2) % maxPi) + 1;
+    kvWrites.push(['cursor:rank_hb_pi', String(pi)]);
+  }
+
+  // 2. CCB NLC165 cross-section pages: every ~40 min, 4 small jobs x 3 pages (REC_IN_PAGE=20) -> >=400 pages/day full coverage.
+  if (gate('ccb_list', 40 * 60 * 1000)) {
+    const tpRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('ccb_total_page').first();
+    const totalPages = Math.max(1, Math.min(500, Number(tpRow && tpRow.v || 410) || 410));
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:ccb_list_page').first();
+    let cur = Number(cRow && cRow.v || 1) || 1;
+    for (let g = 0; g < 4; g++) {
+      const pages = [];
+      for (let k = 0; k < 3; k++) {
+        pages.push(cur);
+        cur = cur % totalPages + 1;
+      }
+      for (const p of pages) {
+        // individual page job ids dedup overlapping enqueues cleanly
+        newJobs.push(simpleJob('ccb', 'ccb_list_page', `page_${p}`, { pages: [p] }, isHighFreq ? 25 : 40));
+      }
+      void g;
+    }
+    kvWrites.push(['cursor:ccb_list_page', String(cur)]);
+  }
+
+  // 3. CMB finprod cross-section: open status='1' every 60 min; full status='0' cursor in low-peak hours.
+  if (gate('cmb_open', 60 * 60 * 1000)) {
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:cmb_open_page').first();
+    let cur = Number(cRow && cRow.v || 1) || 1;
+    const totalPages = 52;
+    for (let k = 0; k < 8; k++) {
+      const p = cur;
+      cur = cur % totalPages + 1;
+      newJobs.push(simpleJob('cmb', 'cmb_list_page', `s1_p${p}`, { status: '1', pages: [p] }, isHighFreq ? 25 : 40));
+    }
+    kvWrites.push(['cursor:cmb_open_page', String(cur)]);
+  }
+  if (isIdleWindow && gate('cmb_all', 40 * 60 * 1000)) {
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:cmb_all_page').first();
+    let cur = Number(cRow && cRow.v || 1) || 1;
+    for (let k = 0; k < 12; k++) {
+      const p = cur;
+      cur = cur % 214 + 1;
+      newJobs.push(simpleJob('cmb', 'cmb_list_page', `s0_p${p}`, { status: '0', pages: [p] }, 50));
+    }
+    kvWrites.push(['cursor:cmb_all_page', String(cur)]);
+  }
+
+  // 4. ICBC: catalog + priority/user holdings every 2h; idle-window curve-tail continuation (00:30-07:00).
+  if (gate('icbc_cycle', 2 * 3600 * 1000)) {
+    const userIcbc = await kvGetJson(db, 'user_codes:icbc', []);
+    const priorityCodes = Array.from(new Set([...SEED_ICBC, ...(Array.isArray(userIcbc) ? userIcbc : [])])).slice(0, 40);
+    for (const code of priorityCodes) {
+      newJobs.push(simpleJob('icbc', 'icbc_nav', `pri_${code}`, { code, pageSize: 300 }, 18, nowMs));
+    }
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_list_page').first();
+    let cur = Number(cRow && cRow.v || 1) || 1;
+    for (let k = 0; k < 8; k++) {
+      const p = cur;
+      cur = cur % 226 + 1;
+      newJobs.push(simpleJob('icbc', 'icbc_list_page', `p${p}`, { page: p }, 35));
+    }
+    kvWrites.push(['cursor:icbc_list_page', String(cur)]);
+  }
+  if (m >= 30 && m < 7 * 60 && gate('icbc_tail', 20 * 60 * 1000)) {
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_curve_tail').first();
+    let lastKey = (cRow && cRow.v) || '';
+    const r = await db.prepare(`SELECT provider_key FROM col_curves WHERE provider_key LIKE 'icbc:%' AND provider_key > ? ORDER BY provider_key ASC LIMIT 6`).bind(lastKey).all();
+    let rows = r.results || [];
+    if (!rows.length) {
+      const r2 = await db.prepare(`SELECT provider_key FROM col_curves WHERE provider_key LIKE 'icbc:%' ORDER BY provider_key ASC LIMIT 6`).all();
+      rows = r2.results || [];
+    }
+    for (const row of rows) {
+      const code = row.provider_key.slice(5);
+      newJobs.push(simpleJob('icbc', 'icbc_nav', `tail_${code}`, { code, pageSize: 300 }, 45));
+    }
+    kvWrites.push(['cursor:icbc_curve_tail', rows.length ? rows[rows.length - 1].provider_key : '']);
+  }
+
+  // 5. Periodic shard export every 30 min when no export chain currently in flight.
+  if (gate('export_shards', 30 * 60 * 1000)) {
+    const exportState = await kvGetJson(db, 'export_state', null);
+    if (!exportState) {
+      newJobs.push(simpleJob('internal', 'export_start', 'periodic', {}, 40, nowMs + 5000));
+    }
+  }
+
+  if (newJobs.length) await enqueueJobs(db, newJobs, nowMs);
+  if (kvWrites.length) await kvSetBatch(db, kvWrites);
+  return { bootstrapQueued, synQueued: syn.queued, enqueued: newJobs.length, isHighFreq, isIdleWindow };
+}

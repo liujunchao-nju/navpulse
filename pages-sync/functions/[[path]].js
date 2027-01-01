@@ -1,9 +1,13 @@
 /**
- * NavPulse 端到端加密多端同步中继 —— Cloudflare Pages Functions 版本
- * 与 sync-worker/worker.js（workers.dev 版）完全相同的协议与零知识设计：
- * 服务端只存取密文 JSON，无法读取产品/份额/金额；vaultId 为口令 SHA-256 哈希前 16 字节。
- * 路由：GET /health | GET /v/<vaultId> | PUT /v/<vaultId>（base_rev 冲突返回 409）
+ * NavPulse 端到端加密多端同步中继 —— Cloudflare Pages Functions 统一入口
+ * 新增：v2 D1 操作日志同步（/v2/...）、公开代码订阅回填队列（/api/subscribe-*）、
+ *       公开数据分片分发（/shards/...）、Web Push API（/api/push/...）、采集器服务绑定转发（/collector-api/...）。
+ * 向后兼容：原样保留 GET /health、GET /api/health、GET|PUT /v/<vaultId>（及 /api/v/<vaultId>）的 KV 行为。
  */
+
+import { serveShard } from "../lib/shardsBridge.js";
+import { handlePushApi } from "../lib/pushApi.js";
+import { handleV2Api, optionsResponse, jsonResponse as v2Json } from "../lib/v2Api.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -21,17 +25,77 @@ function jsonResponse(obj, status = 200) {
   });
 }
 
+function timingSafeEqualStr(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
 export async function onRequest(context) {
   const request = context.request;
   const env = context.env || {};
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+
+  if (request.method === "OPTIONS") return optionsResponse();
 
   const url = new URL(request.url);
-  if (url.pathname === "/health" || url.pathname === "/api/health") {
+  const pathname = url.pathname;
+
+  if (pathname === "/shards" || pathname.startsWith("/shards/")) {
+    return await serveShard(
+      request,
+      env,
+      { waitUntil: context.waitUntil ? context.waitUntil.bind(context) : undefined },
+      pathname.replace(/^\/shards\/?/, "")
+    );
+  }
+
+  if (pathname === "/api/push" || pathname.startsWith("/api/push/")) {
+    return await handlePushApi(request, env);
+  }
+
+  if (pathname === "/collector-api" || pathname.startsWith("/collector-api/")) {
+    if (!env.COLLECTOR) {
+      return v2Json({ error: "collector_not_bound", message: "未绑定采集器服务 COLLECTOR" }, 503);
+    }
+    const subPath = pathname.slice("/collector-api".length).replace(/\/+$/, "") || "/";
+    // 公开仅放行只读健康/状态查询；触发任务与手动运行必须携带管理员令牌，防止公网滥用额度
+    const publicReadPaths = new Set(["/health", "/collector/health", "/status", "/collector/status"]);
+    const isPublicRead = request.method === "GET" && publicReadPaths.has(subPath);
+    if (!isPublicRead) {
+      const expectedAdmin = env.COLLECTOR_ADMIN_TOKEN || "";
+      const gotAdmin = request.headers.get("X-Admin-Token") || "";
+      if (!expectedAdmin) {
+        return v2Json({ ok: false, error: "admin_not_configured" }, 503);
+      }
+      if (!timingSafeEqualStr(expectedAdmin, gotAdmin)) {
+        return v2Json({ ok: false, error: "forbidden" }, 403);
+      }
+    }
+    const targetSub = subPath.startsWith("/collector/") ? subPath : "/collector" + subPath;
+    const targetUrl = "https://internal.local" + targetSub + url.search;
+    const fwdHeaders = new Headers(request.headers);
+    fwdHeaders.delete("X-Admin-Token");
+    if (env.COLLECTOR_INTERNAL_TOKEN) {
+      fwdHeaders.set("X-Internal-Token", env.COLLECTOR_INTERNAL_TOKEN);
+    } else {
+      fwdHeaders.delete("X-Internal-Token");
+    }
+    const hasBody = request.method !== "GET" && request.method !== "HEAD";
+    const bodyBytes = hasBody ? await request.arrayBuffer() : undefined;
+    return await env.COLLECTOR.fetch(new Request(targetUrl, { method: request.method, headers: fwdHeaders, body: bodyBytes }));
+  }
+
+  const v2Resp = await handleV2Api(request, env);
+  if (v2Resp) return v2Resp;
+
+  if (pathname === "/health" || pathname === "/api/health") {
     return jsonResponse({ ok: true, service: "navpulse-sync", version: 1, runtime: "pages-functions" });
   }
 
-  const m = url.pathname.match(/^(?:\/api)?\/v\/([A-Za-z0-9_-]{16,64})$/);
+  const m = pathname.match(/^(?:\/api)?\/v\/([A-Za-z0-9_-]{16,64})$/);
   if (!m) return jsonResponse({ error: "not_found" }, 404);
   const key = "vault:" + m[1];
 

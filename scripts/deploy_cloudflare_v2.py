@@ -9,12 +9,32 @@
 """
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
 import urllib.request
 import urllib.error
 from pathlib import Path
+
+SECRETS_PATH = Path(r"C:/Users/ljcljc/AppData/Roaming/WorkDaddy/client-tmp/navpulse_v2_deploy_secrets.json")
+
+
+def load_or_create_secrets():
+    if SECRETS_PATH.exists():
+        try:
+            d = json.loads(SECRETS_PATH.read_text(encoding="utf-8"))
+            if d.get("collector_internal_token") and d.get("admin_token"):
+                return d
+        except Exception:
+            pass
+    d = {
+        "collector_internal_token": secrets.token_hex(32),
+        "admin_token": secrets.token_hex(32),
+    }
+    SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SECRETS_PATH.write_text(json.dumps(d, indent=2), encoding="utf-8")
+    return d
 
 ROOT = Path(r"D:/workbuddy/2027-01-01-11-16-05")
 WRANGLER = r"C:/Users/ljcljc/AppData/Roaming/WorkDaddy/client-tmp/wrangler_env/node_modules/wrangler/bin/wrangler.js"
@@ -85,25 +105,20 @@ def main():
     out = wr("deploy", "--config", str(ROOT / "notifier-worker" / "wrangler.toml"))
     print(out[-800:])
 
-    step("4. 配置 Pages D1 与 Collector service binding 并部署 Pages Functions")
-    toml_path = ROOT / "pages-sync" / "wrangler.toml"
-    t = toml_path.read_text(encoding="utf-8")
-    # 去掉可能存在的旧 service binding 段以便幂等重写
-    while "[[services]]" in t:
-        i = t.find("[[services]]")
-        j = t.find("[[", i + 11)
-        if j == -1:
-            t = t[:i]
-        else:
-            t = t[:i] + t[j:]
-    t = t.rstrip() + f'\n\n[[services]]\nbinding = "COLLECTOR"\nservice = "navpulse-collector"\n'
-    toml_path.write_text(t, encoding="utf-8")
+    step("4. 注入内部/管理员密钥并配置 Pages D1 与 Collector service binding 部署 Pages Functions")
+    sec = load_or_create_secrets()
+    # Collector Worker secret: INTERNAL_TOKEN（服务绑定内部转发鉴权）
+    out = wr("secret", "put", "INTERNAL_TOKEN", "--config", str(ROOT / "collector-worker" / "wrangler.toml"), input_text=sec["collector_internal_token"])
+    print("collector INTERNAL_TOKEN secret put OK:", out.strip().splitlines()[-1] if out.strip() else "")
+    # Pages secrets: 必须放在 pages deploy 之前，下一次部署才生效
+    out = wr("pages", "secret", "put", "COLLECTOR_INTERNAL_TOKEN", "--project-name", "navpulse-sync-web", "--config", str(ROOT / "pages-sync" / "wrangler.toml"), input_text=sec["collector_internal_token"], cwd=ROOT / "pages-sync")
+    print("pages COLLECTOR_INTERNAL_TOKEN secret put OK")
+    out = wr("pages", "secret", "put", "COLLECTOR_ADMIN_TOKEN", "--project-name", "navpulse-sync-web", "--config", str(ROOT / "pages-sync" / "wrangler.toml"), input_text=sec["admin_token"], cwd=ROOT / "pages-sync")
+    print("pages COLLECTOR_ADMIN_TOKEN secret put OK")
 
     # 在独立临时目录执行 pages deploy，避免 wrangler 本地缓存写进 git 目录；同时不污染生产 public 静态目录（保留原静态首页）
-    out = wr("pages", "deploy", "public", "--project-name", "navpulse-sync-web", "--branch", "main", "--commit-dirty=true", "--config", str(toml_path), cwd=ROOT / "pages-sync")
+    out = wr("pages", "deploy", "public", "--project-name", "navpulse-sync-web", "--branch", "main", "--commit-dirty=true", cwd=ROOT / "pages-sync")
     print(out[-900:])
-
-    # wrangler pages deploy 依赖 pages-sync/wrangler.toml 自动读取绑定；若 wrangler 对 pages 不读 toml 里的 d1/services，用 API 配置 Pages 项目绑定兜底
     step("5. 验收线上 HTTP 接口")
     for attempt in range(6):
         st, body = http("GET", "/health")
@@ -150,9 +165,15 @@ def main():
     st, pulled = http("GET", f"/v2/vaults/{vid}/ops?since_seq=10&limit=50", None, auth)
     assert st == 200 and len(pulled.get("ops") or []) == 10, f"ops pagination failed: {st} {len((pulled or {}).get('ops') or [])}"
 
-    # 检查 pub_shards 表已就绪并查询 collector 健康
-    st, cHealth = http("GET", "/collector-api/health")
-    print("GET /collector-api/health via service binding:", st, cHealth)
+    # 检查 pub_shards 表已就绪并查询 collector 健康，以及写接口鉴权防护生效
+    st, cHealth = http("GET", "/collector-api/collector/health")
+    print("GET /collector-api/collector/health via service binding:", st, cHealth)
+    assert st == 200 and cHealth.get("ok"), f"collector service binding health failed: {st} {cHealth}"
+    st, forbidden = http("POST", "/collector-api/collector/kick", {"kind": "bootstrap_seed"})
+    print("unauthenticated kick must be 403:", st, forbidden)
+    assert st == 403, f"public kick without admin token must be 403, got {st} {forbidden}"
+    st, cStatus = http("GET", "/collector-api/collector/status", None, {"X-Admin-Token": sec["admin_token"]})
+    print("GET /collector-api/collector/status with admin:", st, str(cStatus)[:200])
 
     # 清理冒烟测试 vault 在 D1 中的测试数据（按 SQL 删该测试 vault_id，不影响任何真实用户）
     cleanup_sql = f"DELETE FROM syn_ops WHERE vault_id = '{vid}'; DELETE FROM syn_devices WHERE vault_id = '{vid}'; DELETE FROM syn_vaults WHERE vault_id = '{vid}';"

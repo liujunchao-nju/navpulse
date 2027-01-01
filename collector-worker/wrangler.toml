@@ -1,0 +1,15 @@
+name = "navpulse-collector"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "navpulse-sync-v2"
+database_id = "f8a24e26-7590-42bb-b265-814b2c56e93e"
+
+[observability]
+enabled = true
