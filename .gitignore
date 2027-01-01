@@ -1,0 +1,14 @@
+.venv/
+.work-collab/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.workbuddy/
+data/*.db
+data/*.db-*
+data/cache/
+data/raw/
+data/backups/
+dist_site/
+*.log
+.DS_Store
