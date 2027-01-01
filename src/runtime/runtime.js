@@ -24,6 +24,39 @@ function assetLabelOf(t) {
   return { bank_wealth: '银行理财', fund: '公募基金', money_fund: '货币基金/现金', etf: '场内 ETF', stock: '股票', reverse_repo: '逆回购', fixed_deposit: '定期存款', manual: '其他资产' }[t] || '其他资产';
 }
 
+// 自选观察池的排序与选品列表保持同一套口径（无披露值恒排末尾）
+function sortWatchlistPicker(items, sortBy) {
+  const numCmp = (av, bv, desc) => {
+    const x = Number(av), y = Number(bv);
+    const xOk = av !== null && av !== undefined && Number.isFinite(x);
+    const yOk = bv !== null && bv !== undefined && Number.isFinite(y);
+    if (!xOk && !yOk) return 0;
+    if (!xOk) return 1;
+    if (!yOk) return -1;
+    const d = desc ? y - x : x - y;
+    return Math.abs(d) < 1e-12 ? 0 : d;
+  };
+  const m = (it) => it.metrics || {};
+  const map = {
+    yield7d: [(it) => m(it).yield7d_pct, true], y7_desc: [(it) => m(it).yield7d_pct, true],
+    yield7d_asc: [(it) => m(it).yield7d_pct, false], y7_asc: [(it) => m(it).yield7d_pct, false],
+    wanshou: [(it) => m(it).wanshou, true], wanshou_desc: [(it) => m(it).wanshou, true],
+    wanshou_asc: [(it) => m(it).wanshou, false],
+    unit_nav: [(it) => m(it).unit_nav, true], nav_desc: [(it) => m(it).unit_nav, true],
+    unit_nav_asc: [(it) => m(it).unit_nav, false],
+  };
+  const rule = map[sortBy];
+  return items.slice().sort((a, b) => {
+    if (rule) {
+      const d = numCmp(rule[0](a), rule[0](b), rule[1]);
+      if (d) return d;
+    }
+    const da = m(a).as_of || '', db = m(b).as_of || '';
+    if (da !== db) return da < db ? 1 : -1;
+    return String(a.code_label).localeCompare(String(b.code_label));
+  });
+}
+
 export function createAppRuntime(deps = {}) {
   const runtime = {
     _deps: deps,
@@ -73,6 +106,7 @@ export function createAppRuntime(deps = {}) {
 
       picker: {
         tab: 'ccb', keyword: '', manager: '', risk: '', onlyIncome: false, onlyOpen: true,
+        sortBy: 'date',
         page: 1, pageSize: 40, items: [], total: 0, loading: false, dist: null,
         watchTab: 'all',
       },
@@ -728,7 +762,8 @@ export function createAppRuntime(deps = {}) {
       try {
         if (p.tab === 'watch') {
           const kw = p.keyword.trim().toLowerCase();
-          p.items = this.state.watchlistItems.filter((it) => !kw || `${it.name} ${it.code_label}`.toLowerCase().includes(kw));
+          const items = this.state.watchlistItems.filter((it) => !kw || `${it.name} ${it.code_label}`.toLowerCase().includes(kw));
+          p.items = sortWatchlistPicker(items, p.sortBy);
           p.total = p.items.length;
           p.dist = null;
           return;
@@ -740,6 +775,7 @@ export function createAppRuntime(deps = {}) {
         const r = await this.market.getCrossSection({
           group, keyword: p.keyword, manager: p.manager, risk_level: p.risk,
           unit_kind: p.onlyIncome ? 'income' : undefined,
+          sort_by: p.sortBy || 'date',
           only_open: onlyOpen, offset: (p.page - 1) * p.pageSize, limit: p.pageSize,
         });
         p.items = (r.items || []).map((c) => Object.assign({}, c, { ref: c.provider_key, share_code: c.share_code || c.code_label, isWatched: this.state.watchlist.indexOf(c.provider_key) >= 0 }));
@@ -757,6 +793,24 @@ export function createAppRuntime(deps = {}) {
       Object.assign(this.state.picker, patch || {});
       if (!('page' in (patch || {}))) this.state.picker.page = 1;
       return this.loadPicker();
+    },
+
+    // 排序是用户自主的横向对比工具，不构成收益排名推荐
+    setPickerSort(sortBy, { toggle = false } = {}) {
+      const pairs = {
+        yield7d: ['yield7d', 'yield7d_asc'],
+        y7_desc: ['y7_desc', 'y7_asc'],
+        wanshou: ['wanshou', 'wanshou_asc'],
+        wanshou_desc: ['wanshou', 'wanshou_asc'],
+        unit_nav: ['unit_nav', 'unit_nav_asc'],
+        nav_desc: ['nav_desc', 'unit_nav_asc'],
+      };
+      let next = sortBy;
+      if (toggle && pairs[sortBy]) {
+        const pair = pairs[sortBy];
+        next = this.state.picker.sortBy === pair[0] ? pair[1] : pair[0];
+      }
+      return this.setPickerFilter({ sortBy: next });
     },
 
     pickerPage(delta) {

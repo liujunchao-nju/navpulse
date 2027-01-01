@@ -36,7 +36,14 @@ function onKw(e) {
 
 function resetFilters() {
   kw.value = '';
-  app.setPickerFilter({ keyword: '', risk: '', onlyIncome: false, onlyOpen: true, manager: '', page: 1 });
+  app.setPickerFilter({ keyword: '', risk: '', onlyIncome: false, onlyOpen: true, manager: '', sortBy: 'date', page: 1 });
+}
+
+function sortArrow(group) {
+  const s = p.value.sortBy || 'date';
+  if (group === 'yield7d') return (s === 'yield7d' || s === 'y7_desc') ? ' ↓' : (s === 'yield7d_asc' || s === 'y7_asc') ? ' ↑' : '';
+  if (group === 'wanshou') return (s === 'wanshou' || s === 'wanshou_desc') ? ' ↓' : s === 'wanshou_asc' ? ' ↑' : '';
+  return '';
 }
 
 function itemWanshou(it) { return it.wanshou !== undefined && it.wanshou !== null ? it.wanshou : (it.metrics && it.metrics.wanshou); }
@@ -74,7 +81,7 @@ const distScale = computed(() => {
     <section class="page-head-row">
       <div>
         <h1 class="page-title">选品 · 看清再挑</h1>
-        <p class="page-sub">只摆公开真实数据与同类分布，不做排名营销，帮你和家人看清收益口径与风险。</p>
+        <p class="page-sub">公开真实数据，可按 7 日年化、万份收益与净值自主排序对比；排序仅供横向参考，不构成产品推荐。</p>
       </div>
     </section>
 
@@ -145,11 +152,22 @@ const distScale = computed(() => {
         <label class="check-line filter-check">
           <input type="checkbox" :checked="p.onlyIncome" @change="app.setPickerFilter({ onlyIncome: $event.target.checked })" /> <span>只看万份收益型</span>
         </label>
+        <select class="select filter-sort" :value="p.sortBy || 'date'" aria-label="排序方式" @change="app.setPickerSort($event.target.value)">
+          <option value="date">按归属日期（默认）</option>
+          <option value="yield7d">7 日年化 从高到低</option>
+          <option value="yield7d_asc">7 日年化 从低到高</option>
+          <option value="wanshou">万份收益 从高到低</option>
+          <option value="wanshou_asc">万份收益 从低到高</option>
+          <option value="unit_nav">单位净值 从高到低</option>
+          <option value="code">按代码</option>
+          <option value="name">按名称</option>
+        </select>
         <button type="button" class="btn btn-sm btn-ghost" @click="resetFilters">重置筛选</button>
       </div>
       <p v-if="isBankTab" class="muted xs filter-hint">
         {{ p.onlyOpen ? '默认只显示近 30 天内有最新净值 / 万份收益披露的在售产品（含节假日预披露）；取消勾选可查看历史全部产品。实际可申购状态以银行 App 为准。' : '当前显示该行全部披露产品（含历史已到期 / 非在售），请结合归属日判断是否仍在售。' }}
       </p>
+      <p class="muted xs filter-hint" style="margin-top:2px">排序按各自最新一期公开披露数据计算，无披露值排在末尾；仅便于横向对比，不构成产品推荐或收益承诺，请同时看风险等级与归属日。</p>
 
       <!-- Distribution -->
       <div v-if="p.dist" class="dist-card">
@@ -196,8 +214,8 @@ const distScale = computed(() => {
               <tr>
                 <th>产品名称 / 代码</th>
                 <th>管理人 / 风险</th>
-                <th class="num-r">万份收益 / 单位净值</th>
-                <th class="num-r">7 日年化</th>
+                <th class="num-r sort-th" title="点击按万份收益排序" @click="app.setPickerSort('wanshou', { toggle: true })">万份收益 / 单位净值<span class="sort-ind">{{ sortArrow('wanshou') }}</span></th>
+                <th class="num-r sort-th" title="点击按 7 日年化排序" @click="app.setPickerSort('yield7d', { toggle: true })">7 日年化<span class="sort-ind">{{ sortArrow('yield7d') }}</span></th>
                 <th>开放状态 / 归属日</th>
                 <th class="ops-col">操作</th>
               </tr>

@@ -774,13 +774,32 @@ export function createMarketStore(options = {}) {
           }
         }
       }
-      const cmp = (a, b) => {
-        if (sortBy === 'code') return String(a.code_label).localeCompare(String(b.code_label));
-        if (sortBy === 'name') return String(a.title).localeCompare(String(b.title), 'zh-CN');
-        // 默认按数据归属日期新鲜度，再按代码字典序（非收益高低排序，合规）
+      const tieBreak = (a, b) => {
         const da = a.nav_date || '', db = b.nav_date || '';
         if (da !== db) return da < db ? 1 : -1;
         return String(a.code_label).localeCompare(String(b.code_label));
+      };
+      const numCmp = (av, bv, desc) => {
+        const x = Number(av), y = Number(bv);
+        const xOk = av !== null && av !== undefined && av !== '' && Number.isFinite(x);
+        const yOk = bv !== null && bv !== undefined && bv !== '' && Number.isFinite(y);
+        // 无披露值无论升降序都排在末尾，避免把「没数据」误当成高收益或低收益
+        if (!xOk && !yOk) return 0;
+        if (!xOk) return 1;
+        if (!yOk) return -1;
+        const d = desc ? y - x : x - y;
+        return Math.abs(d) < 1e-12 ? 0 : d;
+      };
+      const cmp = (a, b) => {
+        if (sortBy === 'code') return String(a.code_label).localeCompare(String(b.code_label));
+        if (sortBy === 'name') return String(a.title).localeCompare(String(b.title), 'zh-CN');
+        if (sortBy === 'yield7d' || sortBy === 'y7_desc') return numCmp(a.yield7d_pct, b.yield7d_pct, true) || tieBreak(a, b);
+        if (sortBy === 'yield7d_asc' || sortBy === 'y7_asc') return numCmp(a.yield7d_pct, b.yield7d_pct, false) || tieBreak(a, b);
+        if (sortBy === 'wanshou' || sortBy === 'wanshou_desc') return numCmp(a.wanshou, b.wanshou, true) || tieBreak(a, b);
+        if (sortBy === 'wanshou_asc') return numCmp(a.wanshou, b.wanshou, false) || tieBreak(a, b);
+        if (sortBy === 'unit_nav' || sortBy === 'nav_desc') return numCmp(a.latest_nav, b.latest_nav, true) || tieBreak(a, b);
+        if (sortBy === 'unit_nav_asc') return numCmp(a.latest_nav, b.latest_nav, false) || tieBreak(a, b);
+        return tieBreak(a, b);
       };
       out.sort(cmp);
       const offset = Math.max(0, Number(filter.offset || 0));
