@@ -1,0 +1,1407 @@
+{
+  "schema_version": 1,
+  "mode": "snapshot",
+  "product_name": "份额观测台 · NavPulse",
+  "generated_at": "2027-01-01 12:12:01",
+  "notice": "公共快照仅含公开行情/净值/万份收益。你在本页录入的持仓与提醒规则只保存在当前浏览器 localStorage，不会上传到服务器。",
+  "instruments": [
+    {
+      "id": "fund:000198",
+      "provider_key": "fund:000198",
+      "asset_type": "money_fund",
+      "asset_label": "货币/货基底层",
+      "name": "天弘余额宝货币",
+      "manager_org": "",
+      "channel_org": "",
+      "share_code": "000198",
+      "fund_code": "000198",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "eastmoney",
+      "unit_kind": "income",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "sy_type": "每万份收益"
+      },
+      "updated_at": "2027-01-01 12:11:51",
+      "uid": "fund:000198",
+      "metrics": {
+        "as_of": "2026-12-31",
+        "stale_days": 1,
+        "wanshou": 0.2056,
+        "yield7d_pct": 0.752,
+        "avg7_wanshou": 0.205229,
+        "avg14_wanshou": 0.203664,
+        "calc_yield7d_compound_pct": 0.751889,
+        "yield7d_official_minus_calc_bp": 0.011,
+        "wanshou_avg7_chg_pct": 1.548,
+        "zero_days_month": 0,
+        "negative_days_month": 0,
+        "zero_days_7d": 0
+      },
+      "series": [
+        {
+          "date": "2026-12-12",
+          "wanshou": 0.2013,
+          "yield7d_pct": 0.755
+        },
+        {
+          "date": "2026-12-13",
+          "wanshou": 0.2013,
+          "yield7d_pct": 0.751
+        },
+        {
+          "date": "2026-12-14",
+          "wanshou": 0.1999,
+          "yield7d_pct": 0.741
+        },
+        {
+          "date": "2026-12-15",
+          "wanshou": 0.1987,
+          "yield7d_pct": 0.738
+        },
+        {
+          "date": "2026-12-16",
+          "wanshou": 0.2085,
+          "yield7d_pct": 0.741
+        },
+        {
+          "date": "2026-12-17",
+          "wanshou": 0.2036,
+          "yield7d_pct": 0.74
+        },
+        {
+          "date": "2026-12-18",
+          "wanshou": 0.2067,
+          "yield7d_pct": 0.743
+        },
+        {
+          "date": "2026-12-19",
+          "wanshou": 0.1972,
+          "yield7d_pct": 0.741
+        },
+        {
+          "date": "2026-12-20",
+          "wanshou": 0.1972,
+          "yield7d_pct": 0.739
+        },
+        {
+          "date": "2026-12-21",
+          "wanshou": 0.2064,
+          "yield7d_pct": 0.742
+        },
+        {
+          "date": "2026-12-22",
+          "wanshou": 0.2011,
+          "yield7d_pct": 0.744
+        },
+        {
+          "date": "2026-12-23",
+          "wanshou": 0.2023,
+          "yield7d_pct": 0.74
+        },
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.2038,
+          "yield7d_pct": 0.74
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.207,
+          "yield7d_pct": 0.741
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.1999,
+          "yield7d_pct": 0.742
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.1999,
+          "yield7d_pct": 0.743
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.2041,
+          "yield7d_pct": 0.742
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.2131,
+          "yield7d_pct": 0.748
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.207,
+          "yield7d_pct": 0.751
+        },
+        {
+          "date": "2026-12-31",
+          "wanshou": 0.2056,
+          "yield7d_pct": 0.752
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": "https://fund.eastmoney.com/000198.html"
+    },
+    {
+      "id": "fund:110022",
+      "provider_key": "fund:110022",
+      "asset_type": "fund",
+      "asset_label": "场外基金",
+      "name": "易方达消费行业股票A",
+      "manager_org": "",
+      "channel_org": "",
+      "share_code": "110022",
+      "fund_code": "110022",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "eastmoney",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "sy_type": "",
+        "own_top10_estimate": {
+          "source": "own_top10_est",
+          "fund_code": "110022",
+          "quarter_label": "2026年3季度股票投资明细",
+          "as_of": "",
+          "top10_total_weight_pct": 72.45,
+          "priced_coverage_pct": 100.0,
+          "conservative_change_pct": -0.0792,
+          "scaled_change_pct": -0.1093,
+          "est_nav": 3.1545,
+          "quote_time": "2026-12-31 16:15:00"
+        },
+        "top10_holdings": [
+          {
+            "code": "600519",
+            "name": "贵州茅台",
+            "weight_pct": 9.96,
+            "secid": "sh600519",
+            "price": 1568.0,
+            "change_pct": 0.0,
+            "contrib_pp": 0.0
+          },
+          {
+            "code": "000333",
+            "name": "美的集团",
+            "weight_pct": 9.48,
+            "secid": "sz000333",
+            "price": 94.12,
+            "change_pct": -1.14,
+            "contrib_pp": -0.1081
+          },
+          {
+            "code": "002594",
+            "name": "比亚迪",
+            "weight_pct": 8.64,
+            "secid": "sz002594",
+            "price": 78.59,
+            "change_pct": 0.85,
+            "contrib_pp": 0.0734
+          },
+          {
+            "code": "600809",
+            "name": "山西汾酒",
+            "weight_pct": 8.62,
+            "secid": "sh600809",
+            "price": 158.06,
+            "change_pct": -0.4,
+            "contrib_pp": -0.0345
+          },
+          {
+            "code": "600660",
+            "name": "福耀玻璃",
+            "weight_pct": 8.02,
+            "secid": "sh600660",
+            "price": 61.43,
+            "change_pct": 0.95,
+            "contrib_pp": 0.0762
+          },
+          {
+            "code": "000596",
+            "name": "古井贡酒",
+            "weight_pct": 6.84,
+            "secid": "sz000596",
+            "price": 103.98,
+            "change_pct": -2.31,
+            "contrib_pp": -0.158
+          },
+          {
+            "code": "603129",
+            "name": "春风动力",
+            "weight_pct": 6.09,
+            "secid": "sh603129",
+            "price": 340.12,
+            "change_pct": 1.29,
+            "contrib_pp": 0.0786
+          },
+          {
+            "code": "601058",
+            "name": "赛轮轮胎",
+            "weight_pct": 5.61,
+            "secid": "sh601058",
+            "price": 12.87,
+            "change_pct": -0.16,
+            "contrib_pp": -0.009
+          },
+          {
+            "code": "000568",
+            "name": "泸州老窖",
+            "weight_pct": 5.35,
+            "secid": "sz000568",
+            "price": 93.6,
+            "change_pct": 0.27,
+            "contrib_pp": 0.0144
+          },
+          {
+            "code": "603288",
+            "name": "海天味业",
+            "weight_pct": 3.84,
+            "secid": "sh603288",
+            "price": 34.74,
+            "change_pct": -0.32,
+            "contrib_pp": -0.0123
+          }
+        ],
+        "top10_quarter": "2026年3季度股票投资明细"
+      },
+      "updated_at": "2027-01-01 12:11:52",
+      "uid": "fund:110022",
+      "metrics": {
+        "as_of": "2026-12-31",
+        "stale_days": 1,
+        "unit_nav": 3.157,
+        "nav_change_pct": 0.190416,
+        "chg_7d_pct": 1.2508,
+        "ann_7d_simple_pct": 76.0904,
+        "drawdown_60d_pct": -2.3338
+      },
+      "series": [
+        {
+          "date": "2026-12-04",
+          "unit_nav": 3.01
+        },
+        {
+          "date": "2026-12-07",
+          "unit_nav": 3.098
+        },
+        {
+          "date": "2026-12-08",
+          "unit_nav": 3.069
+        },
+        {
+          "date": "2026-12-09",
+          "unit_nav": 3.055
+        },
+        {
+          "date": "2026-12-10",
+          "unit_nav": 3.091
+        },
+        {
+          "date": "2026-12-11",
+          "unit_nav": 3.1
+        },
+        {
+          "date": "2026-12-14",
+          "unit_nav": 3.128
+        },
+        {
+          "date": "2026-12-15",
+          "unit_nav": 3.126
+        },
+        {
+          "date": "2026-12-16",
+          "unit_nav": 3.09
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 3.055
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 3.073
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 3.069
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 3.112
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 3.115
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 3.099
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 3.118
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 3.093
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 3.102
+        },
+        {
+          "date": "2026-12-30",
+          "unit_nav": 3.151
+        },
+        {
+          "date": "2026-12-31",
+          "unit_nav": 3.157
+        }
+      ],
+      "recent_estimates": [
+        {
+          "time": "2026-12-31 16:15:00",
+          "price": 3.1545,
+          "change_pct": -0.0792,
+          "source": "own_top10_est"
+        }
+      ],
+      "top10_holdings": [
+        {
+          "code": "600519",
+          "name": "贵州茅台",
+          "weight_pct": 9.96,
+          "secid": "sh600519",
+          "price": 1568.0,
+          "change_pct": 0.0,
+          "contrib_pp": 0.0
+        },
+        {
+          "code": "000333",
+          "name": "美的集团",
+          "weight_pct": 9.48,
+          "secid": "sz000333",
+          "price": 94.12,
+          "change_pct": -1.14,
+          "contrib_pp": -0.1081
+        },
+        {
+          "code": "002594",
+          "name": "比亚迪",
+          "weight_pct": 8.64,
+          "secid": "sz002594",
+          "price": 78.59,
+          "change_pct": 0.85,
+          "contrib_pp": 0.0734
+        },
+        {
+          "code": "600809",
+          "name": "山西汾酒",
+          "weight_pct": 8.62,
+          "secid": "sh600809",
+          "price": 158.06,
+          "change_pct": -0.4,
+          "contrib_pp": -0.0345
+        },
+        {
+          "code": "600660",
+          "name": "福耀玻璃",
+          "weight_pct": 8.02,
+          "secid": "sh600660",
+          "price": 61.43,
+          "change_pct": 0.95,
+          "contrib_pp": 0.0762
+        },
+        {
+          "code": "000596",
+          "name": "古井贡酒",
+          "weight_pct": 6.84,
+          "secid": "sz000596",
+          "price": 103.98,
+          "change_pct": -2.31,
+          "contrib_pp": -0.158
+        },
+        {
+          "code": "603129",
+          "name": "春风动力",
+          "weight_pct": 6.09,
+          "secid": "sh603129",
+          "price": 340.12,
+          "change_pct": 1.29,
+          "contrib_pp": 0.0786
+        },
+        {
+          "code": "601058",
+          "name": "赛轮轮胎",
+          "weight_pct": 5.61,
+          "secid": "sh601058",
+          "price": 12.87,
+          "change_pct": -0.16,
+          "contrib_pp": -0.009
+        },
+        {
+          "code": "000568",
+          "name": "泸州老窖",
+          "weight_pct": 5.35,
+          "secid": "sz000568",
+          "price": 93.6,
+          "change_pct": 0.27,
+          "contrib_pp": 0.0144
+        },
+        {
+          "code": "603288",
+          "name": "海天味业",
+          "weight_pct": 3.84,
+          "secid": "sh603288",
+          "price": 34.74,
+          "change_pct": -0.32,
+          "contrib_pp": -0.0123
+        }
+      ],
+      "top10_quarter": "2026年3季度股票投资明细",
+      "own_top10_estimate": {
+        "source": "own_top10_est",
+        "fund_code": "110022",
+        "quarter_label": "2026年3季度股票投资明细",
+        "as_of": "",
+        "top10_total_weight_pct": 72.45,
+        "priced_coverage_pct": 100.0,
+        "conservative_change_pct": -0.0792,
+        "scaled_change_pct": -0.1093,
+        "est_nav": 3.1545,
+        "quote_time": "2026-12-31 16:15:00"
+      },
+      "detail_url": "https://fund.eastmoney.com/110022.html"
+    },
+    {
+      "id": "bocwm:LXTT54A",
+      "provider_key": "bocwm:LXTT54A",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "LXTT54A",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "LXTT54A",
+      "fund_code": "",
+      "reg_code": "Z7001026001176",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "income",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "income"
+      },
+      "updated_at": "2027-01-01 12:11:52",
+      "uid": "bocwm:LXTT54A",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "wanshou": 0.2782,
+        "yield7d_pct": 1.0162,
+        "avg7_wanshou": 0.277029,
+        "avg14_wanshou": 0.27633,
+        "calc_yield7d_compound_pct": 1.01627,
+        "yield7d_official_minus_calc_bp": -0.007,
+        "zero_days_month": 0,
+        "negative_days_month": 0,
+        "zero_days_7d": 0
+      },
+      "series": [
+        {
+          "date": "2026-12-20",
+          "wanshou": 0.2721,
+          "yield7d_pct": 0.9954
+        },
+        {
+          "date": "2026-12-21",
+          "wanshou": 0.2757,
+          "yield7d_pct": 0.9926
+        },
+        {
+          "date": "2026-12-22",
+          "wanshou": 0.2763,
+          "yield7d_pct": 0.9975
+        },
+        {
+          "date": "2026-12-23",
+          "wanshou": 0.276,
+          "yield7d_pct": 1.002
+        },
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.274,
+          "yield7d_pct": 1.0054
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.2781,
+          "yield7d_pct": 1.0084
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.2774,
+          "yield7d_pct": 1.0112
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.2773,
+          "yield7d_pct": 1.0139
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.2782,
+          "yield7d_pct": 1.0152
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.2782,
+          "yield7d_pct": 1.0162
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:WFGPJAY7DCYQA",
+      "provider_key": "bocwm:WFGPJAY7DCYQA",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "WFGPJAY7DCYQA",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "WFGPJAY7DCYQA",
+      "fund_code": "",
+      "reg_code": "Z7001025001158",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:11:54",
+      "uid": "bocwm:WFGPJAY7DCYQA",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.015364,
+        "nav_change_pct": 0.00394,
+        "chg_7d_pct": 0.0143,
+        "ann_7d_simple_pct": 1.3033,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.014903
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.014938
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.014972
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.015076
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.015113
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.015149
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.015185
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.015219
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.015324
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.015364
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:WFGPJAY14DCYQA",
+      "provider_key": "bocwm:WFGPJAY14DCYQA",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "WFGPJAY14DCYQA",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "WFGPJAY14DCYQA",
+      "fund_code": "",
+      "reg_code": "Z7001025001161",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:11:55",
+      "uid": "bocwm:WFGPJAY14DCYQA",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.014203,
+        "nav_change_pct": 0.003747,
+        "chg_7d_pct": 0.0142,
+        "ann_7d_simple_pct": 1.2958,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.013745
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.013777
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.013812
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.013919
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.013954
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.01399
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.014026
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.014059
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.014165
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.014203
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:WFCZRK02A",
+      "provider_key": "bocwm:WFCZRK02A",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "WFCZRK02A",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "WFCZRK02A",
+      "fund_code": "",
+      "reg_code": "Z7001026001427",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:11:56",
+      "uid": "bocwm:WFCZRK02A",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.0086,
+        "nav_change_pct": 0.005255,
+        "chg_7d_pct": 0.0126,
+        "ann_7d_simple_pct": 1.1491,
+        "drawdown_60d_pct": -0.0253
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.0085
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.008365
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.008245
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.008275
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.008341
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.008408
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.008449
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.008473
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.008547
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.0086
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:CYQESGYX14DA",
+      "provider_key": "bocwm:CYQESGYX14DA",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "CYQESGYX14DA",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "CYQESGYX14DA",
+      "fund_code": "",
+      "reg_code": "Z7001026001211",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:11:57",
+      "uid": "bocwm:CYQESGYX14DA",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.010988,
+        "nav_change_pct": 0.002671,
+        "chg_7d_pct": 0.0104,
+        "ann_7d_simple_pct": 0.9478,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.010387
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.010412
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.010437
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.010492
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.010558
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.010724
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.010854
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.010883
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.010961
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.010988
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:CYQWFXYJX30D06A",
+      "provider_key": "bocwm:CYQWFXYJX30D06A",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "CYQWFXYJX30D06A",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "CYQWFXYJX30D06A",
+      "fund_code": "",
+      "reg_code": "Z7001026000421",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:11:58",
+      "uid": "bocwm:CYQWFXYJX30D06A",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.014346,
+        "nav_change_pct": -0.004239,
+        "chg_7d_pct": 0.001,
+        "ann_7d_simple_pct": 0.09,
+        "drawdown_60d_pct": -0.128
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.015636
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.015257
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.014699
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.01447
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.014457
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.01445
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.01439
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.014336
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.014389
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.014346
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:CYQWFCZ90D02A",
+      "provider_key": "bocwm:CYQWFCZ90D02A",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "CYQWFCZ90D02A",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "CYQWFCZ90D02A",
+      "fund_code": "",
+      "reg_code": "Z7001026001431",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:12:00",
+      "uid": "bocwm:CYQWFCZ90D02A",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.009082,
+        "nav_change_pct": 0.004162,
+        "chg_7d_pct": 0.0096,
+        "ann_7d_simple_pct": 0.8772,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.008805
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.008823
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.008838
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.008874
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.008916
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.008937
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.008971
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.008985
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.00904
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.009082
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "bocwm:CYQESGYX90DA",
+      "provider_key": "bocwm:CYQESGYX90DA",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "CYQESGYX90DA",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "",
+      "share_code": "CYQESGYX90DA",
+      "fund_code": "",
+      "reg_code": "Z7001026001213",
+      "secid": "",
+      "external_id": "",
+      "provider": "bocwm",
+      "unit_kind": "nav",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "",
+        "unit_kind": "nav"
+      },
+      "updated_at": "2027-01-01 12:12:01",
+      "uid": "bocwm:CYQESGYX90DA",
+      "metrics": {
+        "as_of": "2026-12-29",
+        "stale_days": 3,
+        "unit_nav": 1.013635,
+        "nav_change_pct": 0.008584,
+        "chg_7d_pct": 0.0204,
+        "ann_7d_simple_pct": 1.8638,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.01295
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.012968
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.012985
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.013051
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.013198
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.013372
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.013404
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.013428
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.013548
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.013635
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "tencent:sh510300",
+      "provider_key": "tencent:sh510300",
+      "asset_type": "etf",
+      "asset_label": "场内 ETF",
+      "name": "沪深300ETF华泰柏瑞",
+      "manager_org": "",
+      "channel_org": "",
+      "share_code": "510300",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "sh510300",
+      "external_id": "",
+      "provider": "tencent",
+      "unit_kind": "market",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": false,
+      "meta": {},
+      "updated_at": "2027-01-01 12:12:01",
+      "uid": "tencent:sh510300",
+      "metrics": {
+        "as_of": "2026-12-31",
+        "stale_days": 1,
+        "unit_nav": 4.067,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-31",
+          "unit_nav": 4.067
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    },
+    {
+      "id": "tencent:sh588000",
+      "provider_key": "tencent:sh588000",
+      "asset_type": "etf",
+      "asset_label": "场内 ETF",
+      "name": "科创50ETF华夏",
+      "manager_org": "",
+      "channel_org": "",
+      "share_code": "588000",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "sh588000",
+      "external_id": "",
+      "provider": "tencent",
+      "unit_kind": "market",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": false,
+      "meta": {},
+      "updated_at": "2027-01-01 12:12:01",
+      "uid": "tencent:sh588000",
+      "metrics": {
+        "as_of": "2026-12-31",
+        "stale_days": 1,
+        "unit_nav": 1.311,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-31",
+          "unit_nav": 1.311
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "detail_url": ""
+    }
+  ],
+  "public_quotas": [],
+  "provider_health": [
+    {
+      "provider": "tencent",
+      "status": "ok",
+      "latency_ms": 420,
+      "records_count": 9,
+      "source_as_of": "2026-12-31 16:15:00",
+      "checked_at": "2027-01-01 12:12:01",
+      "message": ""
+    },
+    {
+      "provider": "bocwm",
+      "status": "ok",
+      "latency_ms": 1184,
+      "records_count": 10,
+      "source_as_of": "2026-12-29",
+      "checked_at": "2027-01-01 12:12:01",
+      "message": "nav 同步 10 条，自动确认 0 笔"
+    },
+    {
+      "provider": "eastmoney",
+      "status": "ok",
+      "latency_ms": 1210,
+      "records_count": 20,
+      "source_as_of": "2026-12-31",
+      "checked_at": "2027-01-01 12:11:52",
+      "message": "SYType=，自动确认 0 笔，重仓覆盖率 100.0%"
+    }
+  ],
+  "disclaimer": "数据来自公开披露与公开行情接口，可能存在披露滞后、估算误差或接口变动。仅供参考，不构成投资建议。",
+  "repo_rates": {
+    "as_of": "2027-01-01 12:12:01",
+    "source": "腾讯证券公开行情（收盘后显示最近收盘）",
+    "items": [
+      {
+        "market": "SH",
+        "code": "204001",
+        "name": "GC001",
+        "days": 1,
+        "rate": 1.215,
+        "prev": 1.58,
+        "open": 1.49,
+        "high": 1.58,
+        "low": 0.75,
+        "quote_time": "2026-12-31 16:15:00"
+      },
+      {
+        "market": "SH",
+        "code": "204002",
+        "name": "GC002",
+        "days": 2,
+        "rate": 1.185,
+        "prev": 1.54,
+        "open": 1.395,
+        "high": 1.54,
+        "low": 0.06,
+        "quote_time": "2026-12-31 16:14:33"
+      },
+      {
+        "market": "SH",
+        "code": "204003",
+        "name": "GC003",
+        "days": 3,
+        "rate": 1.2,
+        "prev": 1.545,
+        "open": 1.4,
+        "high": 1.545,
+        "low": 0.02,
+        "quote_time": "2026-12-31 16:14:36"
+      },
+      {
+        "market": "SH",
+        "code": "204004",
+        "name": "GC004",
+        "days": 4,
+        "rate": 1.19,
+        "prev": 1.525,
+        "open": 1.35,
+        "high": 1.51,
+        "low": 0.02,
+        "quote_time": "2026-12-31 16:14:39"
+      },
+      {
+        "market": "SH",
+        "code": "204007",
+        "name": "GC007",
+        "days": 7,
+        "rate": 1.325,
+        "prev": 1.51,
+        "open": 1.4,
+        "high": 1.44,
+        "low": 1.2,
+        "quote_time": "2026-12-31 16:14:42"
+      },
+      {
+        "market": "SH",
+        "code": "204014",
+        "name": "GC014",
+        "days": 14,
+        "rate": 1.295,
+        "prev": 1.405,
+        "open": 1.25,
+        "high": 1.385,
+        "low": 1.22,
+        "quote_time": "2026-12-31 16:14:45"
+      },
+      {
+        "market": "SZ",
+        "code": "131810",
+        "name": "Ｒ-001",
+        "days": 1,
+        "rate": 1.18,
+        "prev": 1.55,
+        "open": 1.5,
+        "high": 1.555,
+        "low": 0.8,
+        "quote_time": "2026-12-31 16:14:09"
+      },
+      {
+        "market": "SZ",
+        "code": "131811",
+        "name": "Ｒ-002",
+        "days": 2,
+        "rate": 1.1,
+        "prev": 1.515,
+        "open": 1.35,
+        "high": 1.515,
+        "low": 0.4,
+        "quote_time": "2026-12-31 16:14:12"
+      },
+      {
+        "market": "SZ",
+        "code": "131800",
+        "name": "Ｒ-003",
+        "days": 3,
+        "rate": 1.075,
+        "prev": 1.525,
+        "open": 1.4,
+        "high": 1.51,
+        "low": 0.02,
+        "quote_time": "2026-12-31 16:14:48"
+      }
+    ]
+  },
+  "sync_summary": {
+    "funds": {
+      "ok": 2,
+      "fail": 0
+    },
+    "bank_wealth": {
+      "ok": 8,
+      "fail": 0
+    }
+  }
+}

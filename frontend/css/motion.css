@@ -1,0 +1,406 @@
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring-soft: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-instant: 110ms;
+  --dur-fast: 170ms;
+  --dur-base: 260ms;
+  --dur-slow: 380ms;
+}
+
+/* View transitions: outgoing view leaves flow immediately, incoming view rises 6px. */
+.view-enter-active {
+  transition: opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+  will-change: opacity, transform;
+}
+
+.view-leave-active {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  transition: opacity var(--dur-instant) var(--ease-in-out);
+}
+
+.view-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.view-leave-to {
+  opacity: 0;
+}
+
+.view-switching {
+  pointer-events: auto;
+}
+
+/* Simple fade */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-in-out);
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* Modal: root mask fades, inner .modal-card gets subtle lift + scale. */
+.modal-enter-active {
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.modal-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-in-out);
+}
+
+.modal-enter-from,
+.modal-leave-to {
+  opacity: 0;
+}
+
+.modal-enter-active .modal-card {
+  transition: opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-spring-soft);
+}
+
+.modal-leave-active .modal-card {
+  transition: opacity var(--dur-fast) var(--ease-in-out),
+    transform var(--dur-fast) var(--ease-in-out);
+}
+
+.modal-enter-from .modal-card {
+  opacity: 0;
+  transform: translateY(12px) scale(0.985);
+}
+
+.modal-leave-to .modal-card {
+  opacity: 0;
+  transform: translateY(8px) scale(0.99);
+}
+
+/* Also support placing transition name="modal" directly on .modal-card */
+.modal-card.modal-enter-active {
+  transition: opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-spring-soft);
+}
+
+.modal-card.modal-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-in-out),
+    transform var(--dur-fast) var(--ease-in-out);
+}
+
+.modal-card.modal-enter-from {
+  opacity: 0;
+  transform: translateY(12px) scale(0.985);
+}
+
+.modal-card.modal-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.99);
+}
+
+/* Right drawer */
+.drawer-enter-active {
+  transition: transform var(--dur-base) var(--ease-out);
+  will-change: transform;
+}
+
+.drawer-leave-active {
+  transition: transform var(--dur-fast) var(--ease-in-out);
+  will-change: transform;
+}
+
+.drawer-enter-from,
+.drawer-leave-to {
+  transform: translateX(100%);
+}
+
+.drawer-enter-active .drawer-panel {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.drawer-leave-active .drawer-panel {
+  transition: transform var(--dur-fast) var(--ease-in-out);
+}
+
+.drawer-enter-from .drawer-panel,
+.drawer-leave-to .drawer-panel {
+  transform: translateX(100%);
+}
+
+/* Toast: <=16px lift, <=220ms */
+.toast-enter-active {
+  transition: opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-spring-soft);
+}
+
+.toast-leave-active {
+  transition: opacity var(--dur-instant) var(--ease-in-out),
+    transform var(--dur-instant) var(--ease-in-out);
+}
+
+.toast-enter-from {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+.toast-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+/* Stagger / list transitions */
+.stagger-list-enter-active {
+  transition: opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+
+.stagger-list-leave-active {
+  position: absolute;
+  pointer-events: none;
+  transition: opacity 110ms var(--ease-in-out);
+}
+
+.stagger-list-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.stagger-list-leave-to {
+  opacity: 0;
+}
+
+.stagger-list-move {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+/* Press feedback (90ms < 100ms requirement) */
+.is-pressing {
+  transform: scale(0.985) !important;
+  transition: transform 90ms var(--ease-out) !important;
+}
+
+/* One-shot numeric update highlight (<=600ms total) */
+.pulse-flash {
+  border-radius: 6px;
+  animation: navPulseFlash 520ms var(--ease-out) 1;
+}
+
+@keyframes navPulseFlash {
+  0% {
+    background-color: rgba(44, 75, 117, 0.16);
+  }
+  45% {
+    background-color: rgba(44, 75, 117, 0.11);
+  }
+  100% {
+    background-color: rgba(44, 75, 117, 0);
+  }
+}
+
+html[data-theme="dark"] .pulse-flash {
+  animation-name: navPulseFlashDark;
+}
+
+@keyframes navPulseFlashDark {
+  0% {
+    background-color: rgba(122, 167, 232, 0.22);
+  }
+  45% {
+    background-color: rgba(122, 167, 232, 0.14);
+  }
+  100% {
+    background-color: rgba(122, 167, 232, 0);
+  }
+}
+
+/* Star / check success pop, never loops */
+.pop-once {
+  animation: navPopOnce 280ms var(--ease-spring-soft) 1;
+}
+
+@keyframes navPopOnce {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Expand / collapse via grid-template-rows */
+.collapse-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-base) var(--ease-in-out);
+}
+
+.collapse-wrap.is-open {
+  grid-template-rows: 1fr;
+}
+
+.collapse-wrap > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Skeleton shimmer using transform only */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  color: transparent !important;
+  background-color: rgba(120, 120, 128, 0.11);
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.55) 50%, rgba(255, 255, 255, 0) 100%);
+  transform: translateX(-100%);
+  animation: navSkeletonSweep 1.4s ease-in-out infinite;
+}
+
+html[data-theme="dark"] .skeleton::after {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.07) 50%, rgba(255, 255, 255, 0) 100%);
+}
+
+@keyframes navSkeletonSweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Live status dot: opacity-only breathing, paused when tab hidden */
+.live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: currentColor;
+  flex: none;
+}
+
+.live-dot.is-live {
+  color: #1d8a63;
+}
+
+html[data-theme="dark"] .live-dot.is-live {
+  color: #34b583;
+}
+
+html:not(.page-hidden) .live-dot.is-live {
+  animation: navLiveBreath 2.4s ease-in-out infinite;
+}
+
+@keyframes navLiveBreath {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+html.page-hidden *,
+html.page-hidden *::before,
+html.page-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+/* Mobile bottom-sheet modal & full-width drawer feel */
+@media (max-width: 640px) {
+  .modal-enter-active .modal-card,
+  .modal-card.modal-enter-active {
+    transition: transform var(--dur-base) var(--ease-out),
+      opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .modal-leave-active .modal-card,
+  .modal-card.modal-leave-active {
+    transition: transform var(--dur-fast) var(--ease-in-out),
+      opacity var(--dur-fast) var(--ease-in-out);
+  }
+
+  .modal-enter-from .modal-card,
+  .modal-card.modal-enter-from,
+  .modal-leave-to .modal-card,
+  .modal-card.modal-leave-to {
+    transform: translateY(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 1ms;
+    --dur-fast: 1ms;
+    --dur-base: 1ms;
+    --dur-slow: 1ms;
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .view-enter-from,
+  .view-leave-to,
+  .fade-enter-from,
+  .fade-leave-to,
+  .modal-enter-from,
+  .modal-leave-to,
+  .toast-enter-from,
+  .toast-leave-to,
+  .stagger-list-enter-from,
+  .stagger-list-leave-to,
+  .modal-enter-from .modal-card,
+  .modal-leave-to .modal-card,
+  .modal-card.modal-enter-from,
+  .modal-card.modal-leave-to {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .drawer-enter-from,
+  .drawer-leave-to,
+  .drawer-enter-from .drawer-panel,
+  .drawer-leave-to .drawer-panel {
+    transform: none !important;
+  }
+
+  .is-pressing {
+    transform: none !important;
+  }
+
+  .pop-once,
+  .pulse-flash,
+  .live-dot.is-live {
+    animation: none !important;
+  }
+
+  .skeleton::after {
+    animation: none !important;
+    transform: none !important;
+    opacity: 0.35;
+  }
+}

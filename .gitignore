@@ -10,5 +10,6 @@ data/cache/
 data/raw/
 data/backups/
 dist_site/
+artifacts/
 *.log
 .DS_Store

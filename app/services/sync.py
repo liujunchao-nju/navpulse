@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import CACHE_DIR, DEFAULT_FUND_CODES, DEFAULT_REPO_SECIDS, DEFAULT_TENANT_ID
+from ..models import Instrument, MarketQuote, FetchLog
+from ..providers import bocwm_wealth as boc
+from ..providers import eastmoney_fund as em
+from ..providers import fund_holdings as fh
+from ..providers import tencent_quote as tq
+from ..providers.http import ProviderError
+from . import ledger as lg
+
+
+def _log(db: Session, provider: str, action: str, status: str, t0: float, records: int = 0,
+         source_as_of: str = "", message: str = "", instrument_id: int | None = None, tenant_id: int = DEFAULT_TENANT_ID) -> None:
+    try:
+        db.add(FetchLog(
+            tenant_id=tenant_id, provider=provider, action=action, instrument_id=instrument_id,
+            status=status, latency_ms=int((time.perf_counter() - t0) * 1000), records_count=records,
+            source_as_of=str(source_as_of or "")[:40], message=str(message or "")[:490], created_at=datetime.now(),
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def sync_funds_batch(db: Session, codes: list[str], pages: int = 1, watch: bool = True,
+                     asset_type_hint: str | None = None, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    cleaned = list(dict.fromkeys(c.strip().zfill(6) for c in codes if c and c.strip().isdigit()))
+    results = []
+    name_map: dict[str, str] = {}
+    batch_items: list[dict] = []
+    try:
+        batch_items, meta = em.fetch_fund_latest_batch(cleaned)
+        name_map = {it["fund_code"]: it["name"] for it in batch_items}
+    except Exception as exc:
+        _log(db, "eastmoney", "FundValuationLast_batch", "error", time.perf_counter(), message=str(exc), tenant_id=tenant_id)
+
+    batch_map = {it["fund_code"]: it for it in batch_items}
+    for code in cleaned:
+        t0 = time.perf_counter()
+        try:
+            data = em.fetch_fund_lsjz(code, page_size=min(50, 20 * max(1, pages)))
+            is_inc = data["is_income"]
+            at = "money_fund" if is_inc else "fund"
+            if asset_type_hint in ("fund", "money_fund") and not is_inc:
+                at = asset_type_hint
+            info = batch_map.get(code) or {}
+            name = name_map.get(code) or (info.get("name") if info else None)
+            if not name or name == code:
+                hits = em.search_funds(code, limit=3)
+                name = next((h["name"] for h in hits if h["fund_code"] == code), code)
+            unit_kind = "income" if is_inc else "nav"
+            inst = lg.upsert_instrument(db, {
+                "asset_type": at, "name": name, "fund_code": code, "share_code": code,
+                "provider": "eastmoney", "unit_kind": unit_kind, "watchlisted": watch,
+                "manager_org": "", "meta": {"sy_type": data["sy_type"]},
+            }, tenant_id)
+            n = lg.upsert_income_rows(db, inst.id, data["income_rows"], "eastmoney_lsjz", tenant_id) if is_inc else \
+                lg.upsert_nav_rows(db, inst.id, data["nav_rows"], "eastmoney_lsjz", tenant_id)
+            auto_n = lg.auto_confirm_pending_for_nav(db, inst.id, tenant_id)
+            # 天天基金新版批量接口的盘中估算字段（有 GSZ 才存为 estimate，绝不当官方净值）
+            est_saved = False
+            est_warn = ""
+            # 盘中估值只是附属参考：时间字段异常或上游估值缺失绝不允许拖累官方净值主流程
+            if not is_inc and info.get("est_nav"):
+                try:
+                    et_str = str(info.get("est_time") or "").strip()
+                    mdt = re.search(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)", et_str)
+                    if mdt:
+                        t_part = mdt.group(2) if len(mdt.group(2)) == 8 else (mdt.group(2) + ":00")
+                        qtime = datetime.fromisoformat(mdt.group(1) + "T" + t_part)
+                    else:
+                        mt_only = re.fullmatch(r"\s*(\d{2}:\d{2}(?::\d{2})?)\s*", et_str)
+                        if mt_only:
+                            tp = mt_only.group(1) if len(mt_only.group(1)) == 8 else mt_only.group(1) + ":00"
+                            qtime = datetime.fromisoformat(date.today().isoformat() + "T" + tp)
+                        else:
+                            qtime = datetime.now()
+                    db.add(MarketQuote(
+                        tenant_id=tenant_id, instrument_id=inst.id, quote_time=qtime, kind="estimate",
+                        price=float(info["est_nav"]), change_pct=info.get("est_change_pct"), source="tiantian_est",
+                    ))
+                    db.commit()
+                    est_saved = True
+                except Exception as est_exc:
+                    db.rollback()
+                    est_warn = f"盘中估值时间字段跳过：{str(est_exc)[:50]}"
+
+            # 对非货币基金额外算一份透明重仓穿透估值（失败不影响净值主流程）
+            own_est_note = ""
+            if not is_inc and pages <= 2:
+                try:
+                    latest_nav = (data["nav_rows"] or [{}])[-1].get("unit_nav") if data.get("nav_rows") else None
+                    oe = fh.compute_top10_estimate(code, latest_nav)
+                    qtime = lg.dt(oe.get("quote_time")) or datetime.now()
+                    if oe.get("est_nav"):
+                        db.add(MarketQuote(
+                            tenant_id=tenant_id, instrument_id=inst.id, quote_time=qtime, kind="estimate",
+                            price=float(oe["est_nav"]), change_pct=oe["conservative_change_pct"], source="own_top10_est",
+                        ))
+                        db.commit()
+                        inst_meta = lg.safe_json(inst.meta_json)
+                        inst_meta["own_top10_estimate"] = {k: v for k, v in oe.items() if k != "holdings"}
+                        inst_meta["top10_holdings"] = oe["holdings"]
+                        inst_meta["top10_quarter"] = oe["quarter_label"]
+                        inst.meta_json = json.dumps(inst_meta, ensure_ascii=False)
+                        db.commit()
+                        own_est_note = f"重仓覆盖率 {oe['priced_coverage_pct']}%"
+                except Exception as exc:
+                    own_est_note = f"重仓估值跳过：{str(exc)[:60]}"
+
+            as_of = ""
+            if data["income_rows"]:
+                as_of = data["income_rows"][-1]["date"]
+            elif data["nav_rows"]:
+                as_of = data["nav_rows"][-1]["date"]
+            _log(db, "eastmoney", "lsjz_sync", "ok", t0, n, as_of,
+                 f"SYType={data['sy_type']}，自动确认 {auto_n} 笔" + (f"，{own_est_note}" if own_est_note else "") + (f"，{est_warn}" if est_warn else ""), inst.id, tenant_id)
+            results.append({"code": code, "ok": True, "instrument_id": inst.id, "provider_key": inst.provider_key,
+                            "name": inst.name, "asset_type": at, "unit_kind": unit_kind, "records": n, "as_of": as_of, "auto_confirmed": auto_n})
+        except Exception as exc:
+            _log(db, "eastmoney", "lsjz_sync", "error", t0, 0, "", str(exc), None, tenant_id)
+            results.append({"code": code, "ok": False, "error": str(exc)})
+    ok_count = sum(1 for r in results if r["ok"])
+    return {"ok": ok_count > 0 or not results, "succeeded": ok_count, "failed": len(results) - ok_count, "results": results}
+
+
+def sync_quotes_batch(db: Session, secids: list[str], create_missing: bool = True,
+                      asset_type: str | None = None, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    t0 = time.perf_counter()
+    try:
+        quotes, _ = tq.fetch_quotes(secids)
+    except Exception as exc:
+        _log(db, "tencent", "quotes", "error", t0, 0, "", str(exc), None, tenant_id)
+        return {"ok": False, "error": str(exc), "quotes": []}
+
+    saved = 0
+    out_items = []
+    for q in quotes:
+        sec = q["secid"]
+        inst = db.scalar(select(Instrument).where(Instrument.tenant_id == tenant_id, Instrument.secid == sec))
+        if inst is None and create_missing:
+            at = asset_type or ("reverse_repo" if q["code"] in {s[2:] for s in DEFAULT_REPO_SECIDS} or "GC00" in q["name"] or "R-00" in q["name"] else ("etf" if q["code"].startswith(("5", "1")) else "stock"))
+            inst = lg.upsert_instrument(db, {
+                "asset_type": at, "name": q["name"], "secid": sec, "share_code": q["code"],
+                "provider": "tencent", "unit_kind": "balance" if at == "reverse_repo" else "market",
+            }, tenant_id)
+        if inst is not None:
+            qdt = lg.dt(q.get("quote_time")) or datetime.now()
+            dup = db.scalar(select(MarketQuote).where(
+                MarketQuote.tenant_id == tenant_id, MarketQuote.instrument_id == inst.id,
+                MarketQuote.quote_time == qdt, MarketQuote.kind == "market",
+            ).limit(1))
+            if dup is None:
+                db.add(MarketQuote(
+                    tenant_id=tenant_id, instrument_id=inst.id, quote_time=qdt, kind="market",
+                    price=q["price"], change_pct=q["change_pct"], source="tencent",
+                ))
+                saved += 1
+        out_items.append(q)
+    db.commit()
+    max_qt = max((q.get("quote_time") or "" for q in quotes), default="")
+    _log(db, "tencent", "quotes", "ok", t0, saved, max_qt, f"拉取 {len(quotes)} 个行情代码", None, tenant_id)
+    return {"ok": True, "saved": saved, "quotes": out_items}
+
+
+def sync_repo_rates(db: Session, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    cache_file = CACHE_DIR / "repo_rates.json"
+    t0 = time.perf_counter()
+    try:
+        quotes, _ = tq.fetch_quotes(DEFAULT_REPO_SECIDS)
+        items = []
+        for q in quotes:
+            m = re.search(r'(\d+)', q["name"])
+            days = int(m.group(1)) if m else None
+            items.append({
+                "market": q["secid"][:2].upper(), "code": q["code"], "name": q["name"], "days": days,
+                "rate": q["price"], "prev": q["prev_close"], "open": q["open"], "high": q["high"], "low": q["low"],
+                "quote_time": q.get("quote_time"),
+            })
+        payload = {
+            "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "source": "腾讯证券公开行情（收盘后显示最近收盘）",
+            "items": items,
+        }
+        cache_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _log(db, "tencent", "repo_rates", "ok", t0, len(items), items[0]["quote_time"] if items else "", "", None, tenant_id)
+        return payload
+    except Exception as exc:
+        _log(db, "tencent", "repo_rates", "error", t0, 0, "", str(exc), None, tenant_id)
+        if cache_file.exists():
+            old = json.loads(cache_file.read_text(encoding="utf-8"))
+            old["stale_cache"] = True
+            old["error"] = str(exc)
+            return old
+        raise
+
+
+def _bocwm_name_from_cache(share_code: str) -> tuple[str, str, str]:
+    cache_file = boc.CATALOG_CACHE
+    if cache_file.exists():
+        try:
+            arr = json.loads(cache_file.read_text(encoding="utf-8"))
+            for it in arr:
+                if it.get("share_code", "").upper() == share_code.upper():
+                    return it["name"], it["detail_url"], it.get("external_id", "")
+        except Exception:
+            pass
+    return share_code, "", ""
+
+
+def sync_bocwm_product(db: Session, share_code: str, pages: int = 1, name_hint: str = "",
+                       channel_org: str = "", watch: bool = True, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    t0 = time.perf_counter()
+    try:
+        data = boc.fetch_nav_series(share_code, pages=pages)
+    except Exception as exc:
+        _log(db, "bocwm", "nav_series", "error", t0, 0, "", str(exc), None, tenant_id)
+        raise
+    cname, detail_url, ext_id = _bocwm_name_from_cache(data["product_code"])
+    name = name_hint or (cname if cname != data["product_code"] else data["requested_code"])
+    if not watch:
+        # 查找是否已有同名/同代码资产避免每次改自选状态
+        pass
+    term_text = ""
+    mg = re.search(r'(\d+)\s*天', name)
+    if mg:
+        term_text = f"{mg.group(1)}天"
+    elif re.search(r'天天|日开|每日', name):
+        term_text = "每日开放"
+    # upsert_instrument 内部对 bocwm 生成唯一键 bocwm:{canonical_product_code}，幂等处理已存在记录，无冲突风险
+    inst = lg.upsert_instrument(db, {
+        "asset_type": "bank_wealth", "name": name, "manager_org": "中银理财有限责任公司",
+        "channel_org": channel_org, "share_code": data["product_code"], "provider": "bocwm",
+        "unit_kind": data["unit_kind"], "term_text": term_text, "external_id": ext_id,
+        "watchlisted": watch, "meta": {"detail_url": detail_url, "unit_kind": data["unit_kind"]},
+    }, tenant_id)
+    if data.get("reg_code") and not data.get("reg_codes_multi") and not inst.reg_code:
+        inst.reg_code = data["reg_code"]
+    inst.unit_kind = data["unit_kind"]
+    db.commit()
+
+    n = 0
+    if data["unit_kind"] == "income":
+        n = lg.upsert_income_rows(db, inst.id, data["income_rows"], "bocwm_official", tenant_id)
+    else:
+        n = lg.upsert_nav_rows(db, inst.id, data["nav_rows"], "bocwm_official", tenant_id)
+    auto_n = lg.auto_confirm_pending_for_nav(db, inst.id, tenant_id)
+    as_of = (data["income_rows"] or data["nav_rows"])[-1]["date"]
+    _log(db, "bocwm", "nav_series", "ok", t0, n, as_of,
+         f"{data['unit_kind']} 同步 {n} 条，自动确认 {auto_n} 笔", inst.id, tenant_id)
+    return {
+        "ok": True, "instrument_id": inst.id, "db_id": inst.id, "provider_key": inst.provider_key,
+        "product_code": data["product_code"], "reg_code": inst.reg_code, "name": inst.name,
+        "unit_kind": data["unit_kind"], "records": n, "as_of": as_of, "auto_confirmed": auto_n,
+    }
+
+
+def sync_bocwm_batch(db: Session, share_codes: list[str], pages: int = 1, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    out = []
+    for sc in list(dict.fromkeys(s.strip() for s in share_codes if s and s.strip())):
+        try:
+            out.append(sync_bocwm_product(db, sc, pages=pages, tenant_id=tenant_id))
+        except Exception as exc:
+            out.append({"ok": False, "code": sc, "error": str(exc)})
+    ok = sum(1 for r in out if r.get("ok"))
+    return {"ok": ok > 0 or not out, "succeeded": ok, "failed": len(out) - ok, "results": out}
+
+
+def refresh_watchlist(db: Session, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    insts = db.scalars(select(Instrument).where(Instrument.tenant_id == tenant_id)).all()
+    fund_codes = [i.fund_code for i in insts if i.fund_code and (i.watchlisted or i.id in _held_ids(db, tenant_id)) and i.provider == "eastmoney"]
+    boc_codes = [i.share_code for i in insts if i.provider == "bocwm" and i.share_code and (i.watchlisted or i.id in _held_ids(db, tenant_id))]
+    secids = [i.secid for i in insts if i.secid and (i.watchlisted or i.id in _held_ids(db, tenant_id)) and i.provider == "tencent"]
+    r_funds = sync_funds_batch(db, fund_codes, pages=1, watch=False, tenant_id=tenant_id) if fund_codes else {"succeeded": 0, "failed": 0}
+    r_boc = sync_bocwm_batch(db, boc_codes, pages=1, tenant_id=tenant_id) if boc_codes else {"succeeded": 0, "failed": 0}
+    r_quotes = sync_quotes_batch(db, secids, create_missing=False, tenant_id=tenant_id) if secids else {"ok": True, "saved": 0}
+    return {"funds": r_funds, "bank_wealth": r_boc, "quotes": r_quotes, "finished_at": datetime.now().isoformat(timespec="seconds")}
+
+
+def _held_ids(db: Session, tenant_id: int) -> set[int]:
+    from ..models import Transaction, BalanceSnapshot
+    s1 = set(db.scalars(select(Transaction.instrument_id).where(Transaction.tenant_id == tenant_id)).all())
+    s2 = set(db.scalars(select(BalanceSnapshot.instrument_id).where(BalanceSnapshot.tenant_id == tenant_id)).all())
+    return s1 | s2
+
+
+def build_public_snapshot(db: Session, include_catalog_limit: int = 0) -> tuple[dict, list | None]:
+    """只导出公开行情/净值/万份收益与公开来源额度，绝不导出私人交易、余额或账户信息。"""
+    from ..models import QuotaSnapshot
+    from .calc_pure import compute_instrument_metrics
+    from datetime import timedelta
+
+    insts = db.scalars(select(Instrument).where(Instrument.tenant_id == DEFAULT_TENANT_ID)).all()
+    now_dt = datetime.now()
+    today = date.today()
+    public_items = []
+    for inst in insts:
+        meta = lg.safe_json(inst.meta_json)
+        if meta.get("demo_seed") or inst.provider not in ("eastmoney", "tencent", "bocwm"):
+            continue
+        # 公开序列最多 120 条供前端画图
+        if inst.unit_kind == "income":
+            rows = db.scalars(select(lg.IncomePoint).where(
+                lg.IncomePoint.tenant_id == DEFAULT_TENANT_ID, lg.IncomePoint.instrument_id == inst.id,
+            ).order_by(lg.IncomePoint.income_date.desc()).limit(120)).all()
+            inc_map = {r.income_date.isoformat(): {"wanshou": r.wanshou, "yield7d_pct": r.yield7d_pct} for r in reversed(rows)}
+            pm = {}
+        else:
+            if inst.unit_kind == "market":
+                qs = db.scalars(select(MarketQuote).where(
+                    MarketQuote.tenant_id == DEFAULT_TENANT_ID, MarketQuote.instrument_id == inst.id,
+                    MarketQuote.kind == "market",
+                ).order_by(MarketQuote.quote_time.desc()).limit(480)).all()
+                pm = {}
+                for q in qs:
+                    pm.setdefault(q.quote_time.date().isoformat(), q.price)
+            else:
+                pm = {}
+            if not pm:
+                rows = db.scalars(select(lg.NavPoint).where(
+                    lg.NavPoint.tenant_id == DEFAULT_TENANT_ID, lg.NavPoint.instrument_id == inst.id,
+                ).order_by(lg.NavPoint.nav_date.desc()).limit(120)).all()
+                pm = {r.nav_date.isoformat(): r.unit_nav for r in reversed(rows)}
+            inc_map = {}
+        eq = db.scalars(select(MarketQuote).where(
+            MarketQuote.tenant_id == DEFAULT_TENANT_ID, MarketQuote.instrument_id == inst.id,
+            MarketQuote.kind == "estimate",
+        ).order_by(MarketQuote.quote_time.desc()).limit(6)).all()
+        est_list = [{"time": q.quote_time.isoformat(sep=" ", timespec="seconds"), "price": q.price, "change_pct": q.change_pct, "source": q.source} for q in reversed(eq)]
+        m = compute_instrument_metrics({"unit_kind": inst.unit_kind, "asset_type": inst.asset_type, "income_map": inc_map, "price_map": pm}, today)
+        # 精简前端画图序列：最后 90 个点数组而非全字典
+        series = []
+        if inc_map:
+            series = [{"date": k, "wanshou": v["wanshou"], "yield7d_pct": v.get("yield7d_pct")} for k, v in sorted(inc_map.items())][-90:]
+        elif pm:
+            series = [{"date": k, "unit_nav": v} for k, v in sorted(pm.items())][-90:]
+        d = lg.instrument_to_dict(inst)
+        d["id"] = inst.provider_key
+        d["uid"] = inst.provider_key
+        d["metrics"] = m
+        d["series"] = series
+        d["recent_estimates"] = list(reversed(est_list))
+        d["top10_holdings"] = meta.get("top10_holdings") or []
+        d["top10_quarter"] = meta.get("top10_quarter")
+        d["own_top10_estimate"] = meta.get("own_top10_estimate")
+        d["detail_url"] = meta.get("detail_url") or (f"https://fund.eastmoney.com/{inst.fund_code}.html" if inst.fund_code else "")
+        public_items.append(d)
+
+    # 仅导出公开页面来源的额度快照（私人手动备注不带入公共仓库）
+    pub_quotas = []
+    for q in db.scalars(select(QuotaSnapshot).where(
+        QuotaSnapshot.tenant_id == DEFAULT_TENANT_ID, QuotaSnapshot.source == "public_page",
+    ).order_by(QuotaSnapshot.captured_at.desc()).limit(100)).all():
+        qd = lg.quota_to_dict(q, now_dt)
+        qd["instrument_id"] = next((i.provider_key for i in insts if i.id == q.instrument_id), "")
+        pub_quotas.append(qd)
+
+    # 数据源健康摘要（近 30 条日志）
+    logs = db.scalars(select(FetchLog).order_by(FetchLog.created_at.desc()).limit(40)).all()
+    provider_health = []
+    seen_p = set()
+    for l in logs:
+        if l.provider not in seen_p:
+            seen_p.add(l.provider)
+            provider_health.append({
+                "provider": l.provider, "status": l.status, "latency_ms": l.latency_ms,
+                "records_count": l.records_count, "source_as_of": l.source_as_of,
+                "checked_at": l.created_at.isoformat(sep=" ", timespec="seconds"), "message": l.message[:120],
+            })
+
+    payload = {
+        "schema_version": 1,
+        "mode": "snapshot",
+        "product_name": "份额观测台 · NavPulse",
+        "generated_at": now_dt.isoformat(sep=" ", timespec="seconds"),
+        "notice": "公共快照仅含公开行情/净值/万份收益。你在本页录入的持仓与提醒规则只保存在当前浏览器 localStorage，不会上传到服务器。",
+        "instruments": public_items,
+        "public_quotas": pub_quotas,
+        "provider_health": provider_health,
+        "disclaimer": "数据来自公开披露与公开行情接口，可能存在披露滞后、估算误差或接口变动。仅供参考，不构成投资建议。",
+    }
+    catalog_payload = None
+    if include_catalog_limit > 0:
+        try:
+            arr = boc.fetch_catalog(force=False)
+            # 精简目录：[份额代码, 产品简称, 内部ID] 三元组大幅减小静态 JSON 体积
+            catalog_payload = [[it["share_code"], it["name"], it["external_id"]] for it in arr[:include_catalog_limit]]
+        except Exception:
+            catalog_payload = None
+    return payload, catalog_payload
