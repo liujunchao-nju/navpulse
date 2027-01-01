@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import datetime
 import shutil
 import subprocess
 import sys
@@ -37,14 +38,19 @@ PUBLIC_CMB_CODES = [
     "107388A",   # 招银招睿添利 180 天（单位净值）
 ]
 PUBLIC_CCB_FALLBACK_CODES = [
-    "JXFXZDCY30D070302",  # 建信福星最低持有 30 天（净值型，实测历史序列出到最新交易日）
+    "JXFXZDCY30D070302",  # 建信福星最低持有 30 天（净值型）
     "2501XO042A0000000",  # 中邮邮鸿宝（建行渠道在售，万份收益型）
+    # 家庭实盘补充（2027-01-01 用户姐姐持仓产品，全部为公开代码，不含份额/金额）
+    "JXJXZDCY7D0529065",  # 建信理财嘉鑫（稳利）7天最低持有第65期（单位净值）
+    "AF263548B00000000",  # 信银理财安盈象一个月持有期266号（单位净值）
+    "JXRX3MGSL26051402",  # 睿鑫优选最低持有90天第2期/代销建信（单位净值）
+    "BKBC00GS260915024",  # 贝淳固定收益类17期每日开放/代销贝莱德建信（单位净值）
 ]
 PUBLIC_ETF_SECIDS = ["sh510300", "sh588000"]
 PUBLIC_FUND_CODES = ["000198", "110022"]
 
 
-def pick_ccb_representatives(raw_pool: list[dict], limit: int = 7) -> tuple[list[str], dict[str, dict]]:
+def pick_ccb_representatives(raw_pool: list[dict], limit: int = 14) -> tuple[list[str], dict[str, dict]]:
     """从建行目录池中自动挑选建信理财自家当前有披露的人民币代表产品，兼顾固定已验证代码。"""
     from app.providers import ccb_wealth as ccb
 
@@ -121,7 +127,7 @@ def worker_run(out_dir: Path) -> int:
                     })
             except Exception as exc:
                 print(f"[snapshot] CCB page {pg} skipped: {str(exc)[:80]}", flush=True)
-        ccb_codes, _ = pick_ccb_representatives(raw_pool, limit=7) if raw_pool else (list(PUBLIC_CCB_FALLBACK_CODES), {})
+        ccb_codes, _ = pick_ccb_representatives(raw_pool, limit=14) if raw_pool else (list(PUBLIC_CCB_FALLBACK_CODES), {})
         print(f"[snapshot] syncing CCB representative products ({len(ccb_codes)})...", flush=True)
         r_ccb_list = []
         for sc in ccb_codes:
@@ -300,6 +306,9 @@ def main() -> int:
     shutil.copytree(ROOT / "frontend" / "css", dist / "css", dirs_exist_ok=True)
     shutil.copytree(ROOT / "frontend" / "js", dist / "js", dirs_exist_ok=True)
     (dist / ".nojekyll").write_text("", encoding="utf-8")
+
+    build_ver = (os.environ.get("GITHUB_SHA") or "local")[:10] + "-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    (dist / "version.json").write_text(json.dumps({"version": build_ver, "built_at": payload.get("generated_at")}, ensure_ascii=False), encoding="utf-8")
 
     print(json.dumps({
         "generated_at": payload["generated_at"],

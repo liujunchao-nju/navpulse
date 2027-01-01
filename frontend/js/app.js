@@ -1436,6 +1436,55 @@
 
       /* ---------- 生命周期 ---------- */
       var _autoTimer = null;
+      // 桌面快捷方式/PWA 自动升级机制：联网时检测新版前端，安全时机自动刷新，绝不清除本地账本
+      function setupAutoAppUpdate() {
+        var initialVer = null, pendingUpdate = false, reloadFlagKey = "navpulse_last_autoreload_ver";
+        try {
+          fetch("version.json?t=" + Date.now(), { cache: "no-store" })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (j) { if (j && j.version && j.version.indexOf("local-dev") !== 0) initialVer = j.version; })
+            .catch(function () {});
+        } catch (e) {}
+        function hasUnsavedInput() {
+          if (modal && modal.type) return true;
+          var el = document.activeElement;
+          if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) && String(el.value || el.innerText || "").trim() !== "") return true;
+          return false;
+        }
+        function checkNow() {
+          if (!initialVer || document.visibilityState === "hidden") return;
+          fetch("version.json?t=" + Date.now(), { cache: "no-store" })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (j) {
+              if (!j || !j.version || j.version === initialVer) return;
+              pendingUpdate = true;
+              if (hasUnsavedInput()) {
+                pushToast("info", "网站已有新版本，你正在填写内容；保存或关闭弹窗后点这里立即更新（账本数据已保存在本机）", {
+                  life: 8000, actionLabel: "立即更新", onAction: function () { location.reload(); },
+                });
+                return;
+              }
+              try {
+                if (sessionStorage.getItem(reloadFlagKey) === j.version) return;
+                sessionStorage.setItem(reloadFlagKey, j.version);
+              } catch (e) {}
+              location.reload();
+            })
+            .catch(function () {});
+        }
+        document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") checkNow(); });
+        setInterval(checkNow, 180000);
+        // 若新版本 Service Worker 接管了页面，也自动刷新一次到最新代码
+        if ("serviceWorker" in navigator) {
+          var hadController = !!navigator.serviceWorker.controller;
+          navigator.serviceWorker.addEventListener("controllerchange", function () {
+            if (!hadController) return;
+            if (hasUnsavedInput()) { pendingUpdate = true; return; }
+            location.reload();
+          });
+        }
+      }
+
       // 安全导入包链接：数据放在 URL # 片段（不随 HTTP 请求发给服务器），导入后立刻从地址栏抹掉，支持一键撤销
       async function maybeImportPackFromHash() {
         try {
@@ -1501,6 +1550,7 @@
           if (Api.mode !== "live") { try { await Api.evaluateRules(); await loadAll(true); } catch (e) {} }
           ready.value = true;
           await maybeImportPackFromHash();
+          setupAutoAppUpdate();
           _autoTimer = setInterval(function () {
             if (Api.mode === "live" && document.visibilityState === "visible" && !modal.type && !syncing.value) loadAll(true);
           }, 90000);
