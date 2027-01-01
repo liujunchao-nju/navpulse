@@ -1,0 +1,40 @@
+name: 采集全市场基金截面并发布组级分片（不占 Cloudflare 写配额）
+
+on:
+  schedule:
+    # UTC 13:30 = 北京 21:30，收盘披露高峰之后
+    - cron: "30 13 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: funds-shards
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 采集基金截面并构建组级分片
+        run: node scripts/gha_funds_shards.mjs gha_funds_out
+
+      - name: 强推孤儿分支 funds-data（历史恒定 1 个提交，仓库不膨胀）
+        run: |
+          cd gha_funds_out
+          git init -q
+          git config user.name "navpulse-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "funds group shards $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:funds-data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

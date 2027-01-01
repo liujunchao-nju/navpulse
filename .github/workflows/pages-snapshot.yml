@@ -16,6 +16,11 @@ on:
   schedule:
     # 每天北京时间 08:23 仅把我们云端已生成的公开分片镜像一份到 GitHub Pages 作灾备兜底（不抓取任何外部银行接口）
     - cron: "23 0 * * *"
+  workflow_run:
+    workflows:
+      - "采集全市场基金截面并发布组级分片（不占 Cloudflare 写配额）"
+    types:
+      - completed
 
 permissions:
   contents: read
@@ -54,6 +59,23 @@ jobs:
 
       - name: Mirror published public shards for same-origin fallback (pure HTTP, no upstream scraping)
         run: node scripts/fetch_fallback_data.mjs dist_site
+
+      - name: Checkout funds-data branch (group shards built by funds-shards workflow)
+        uses: actions/checkout@v4
+        with:
+          ref: funds-data
+          path: funds-data-src
+        continue-on-error: true
+
+      - name: Copy funds group shards into same-origin path
+        run: |
+          if [ -d funds-data-src ] && [ -f funds-data-src/manifest.json ]; then
+            mkdir -p dist_site/data/shards/funds
+            cp -r funds-data-src/. dist_site/data/shards/funds/
+            echo "funds group shards copied: $(find dist_site/data/shards/funds -type f | wc -l) files"
+          else
+            echo "no funds-data branch yet, same-origin funds group unavailable until first funds-shards run"
+          fi
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
