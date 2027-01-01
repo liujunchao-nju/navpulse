@@ -31,7 +31,12 @@ jobs:
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CF_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
         run: |
-          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ] && [ -n "$CF_PROJECT" ]; then
+          if [ "$CF_PROJECT" = "navpulse-sync-web" ]; then
+            # navpulse-sync-web 是承载 /v2 同步、/shards 分片与采集服务绑定的 Pages Functions 中枢，
+            # 纯静态 dist_site 镜像若覆盖它会抹掉 Functions 路由，因此硬性禁止作为镜像目标。
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "目标为中枢函数站 navpulse-sync-web，已跳过静态镜像以保护 Functions 绑定。"
+          elif [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ] && [ -n "$CF_PROJECT" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
             echo "Cloudflare 凭据已配置，将同步发布到项目 $CF_PROJECT"
           else
