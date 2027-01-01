@@ -243,11 +243,12 @@ export async function gunzipToString(blobVal) {
 export async function writeShard(db, path, jsonValue) {
   const str = typeof jsonValue === 'string' ? jsonValue : JSON.stringify(jsonValue);
   const { ab, sha256, byteLen } = await gzipCompressString(str);
-  await db.prepare(
+  const res = await db.prepare(
     'INSERT INTO pub_shards(path, bytes, sha256, byte_len, updated_at) VALUES(?,?,?,?,?) ' +
-    'ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes, sha256=excluded.sha256, byte_len=excluded.byte_len, updated_at=excluded.updated_at',
+    'ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes, sha256=excluded.sha256, byte_len=excluded.byte_len, updated_at=excluded.updated_at ' +
+    'WHERE excluded.sha256 != pub_shards.sha256',
   ).bind(path, ab, sha256, byteLen, new Date().toISOString()).run();
-  return { path, sha256, byteLen };
+  return { path, sha256, byteLen, written: Number((res && res.meta && res.meta.changes) || 0) > 0 };
 }
 
 export async function readShardJson(db, path) {

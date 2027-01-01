@@ -4,6 +4,7 @@ import { createD1Shim } from './helpers/d1Shim.mjs';
 import { createHttpClient, SubrequestBudgetError } from '../src/lib/http.js';
 import { runPump } from '../src/lib/runner.js';
 import { upsertCrossSection } from '../src/lib/store.js';
+import { writeShard } from '../src/lib/codec.js';
 
 test('subrequest budget guard stops external fetches at cap without reserving extra rate slots', async () => {
   const db = createD1Shim();
@@ -73,6 +74,16 @@ test('D1 daily row write limit triggers collector cooldown until UTC midnight, y
   const next = await runPump(env, { doSchedule: false, nowMs: t0 });
   assert.equal(next.skipped, 'd1_cooldown', 'subsequent pumps skip all collection during cooldown');
   assert.equal(next.jobsRun, 0);
+});
+
+test('writeShard skips unchanged shard content to save D1 daily row writes', async () => {
+  const db = createD1Shim();
+  const r1 = await writeShard(db, 'cs/test.0.json', { a: 1 });
+  const r2 = await writeShard(db, 'cs/test.0.json', { a: 1 });
+  const r3 = await writeShard(db, 'cs/test.0.json', { a: 2 });
+  assert.equal(r1.written, true);
+  assert.equal(r2.written, false, 'unchanged shard must not consume a D1 row write');
+  assert.equal(r3.written, true);
 });
 
 test('mid-job subrequest budget exception releases lease and preserves attempts=0 for next pump retry', async () => {
