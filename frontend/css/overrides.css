@@ -184,3 +184,127 @@
     white-space: nowrap;
   }
 }
+
+/* 换品对比托盘与对比矩阵 */
+.compare-tray {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(880px, calc(100vw - 28px));
+  pointer-events: none;
+}
+.compare-tray-inner {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.18));
+  box-shadow: 0 14px 40px rgba(15, 25, 40, 0.16), 0 2px 8px rgba(15, 25, 40, 0.08);
+}
+.compare-tray-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.compare-tray-label {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.75;
+  margin-right: 4px;
+}
+.compare-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(44, 75, 117, 0.09);
+  border: 1px solid rgba(44, 75, 117, 0.14);
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.compare-chip button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0.65;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.compare-chip button:hover { opacity: 1; }
+
+.picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.picker-seg {
+  display: flex;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+}
+.picker-seg .seg-btn { white-space: nowrap; flex-shrink: 0; }
+
+.bank-mini-card {
+  transition: transform var(--dur-fast, 170ms) var(--ease-out, ease-out),
+              border-color var(--dur-fast, 170ms) ease,
+              box-shadow var(--dur-fast, 170ms) ease;
+}
+.bank-mini-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(20, 35, 60, 0.06);
+}
+.bank-mini-card.is-picked {
+  border-color: var(--accent, #2C4B75) !important;
+  box-shadow: 0 0 0 2px rgba(44, 75, 117, 0.12);
+}
+.row-selected td {
+  background-color: rgba(44, 75, 117, 0.045);
+}
+.compare-table-wrap {
+  max-height: 62vh;
+  overflow: auto;
+}
+.compare-matrix thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface, #ffffff);
+}
+.compare-matrix td, .compare-matrix th {
+  vertical-align: top;
+}
+
+@media (max-width: 768px) {
+  .compare-tray {
+    bottom: 74px;
+    width: calc(100vw - 20px);
+  }
+  .compare-tray-inner {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .compare-chip {
+    max-width: 130px;
+  }
+  .bank-picker-card .card-body {
+    padding: 12px;
+  }
+}

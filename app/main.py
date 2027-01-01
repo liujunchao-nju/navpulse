@@ -25,6 +25,7 @@ from .models import (
 )
 from .providers import bocwm_wealth as boc, eastmoney_fund as em, fund_holdings as fh
 from .providers.http import ProviderError, to_float, request_text
+from .providers import ccb_wealth as ccb
 from .services import alerts as al, backup as bk, importer as imp, ledger as lg, scheduler as sched, sync as sy, smart_add as sa
 from .services import calc_pure as cp
 
@@ -357,7 +358,7 @@ def collector_quota(payload: list[sch.QuotaSnapshotIn], request: Request, db: Se
     return {"ok": saved > 0 or not payload, "saved": saved, "errors": errs}
 
 
-SAFE_QUOTA_DOMAINS = {"www.cmbchina.com", "cfweb.paas.cmbchina.com", "www.bocwm.cn"}
+SAFE_QUOTA_DOMAINS = {"www.cmbchina.com", "cfweb.paas.cmbchina.com", "www.bocwm.cn", "www.icbc.com.cn", "sinfo.ccb.com"}
 
 
 @app.post("/api/quota/probe-public")
@@ -572,6 +573,145 @@ def sync_watchlist(db: Session = Depends(get_db)):
     return {"ok": True, "sync": res, "alerts": alerts_res}
 
 
+@app.post("/api/sync/bank")
+def sync_bank_one(body: dict = Body(...), db: Session = Depends(get_db)):
+    """按银行来源（icbc/cmb/ccb/bocwm）同步单只产品净值或万份收益。"""
+    source = (body.get("source") or "").strip().lower()
+    code = (body.get("code") or "").strip()
+    if not code:
+        raise HTTPException(400, "缺少份额代码 code")
+    pages = max(1, min(int(body.get("pages") or 1), 5))
+    ch = body.get("channel_org") or ""
+    try:
+        if source == "icbc":
+            return sy.sync_icbc_product(db, code, pages=pages, channel_org=ch or "工商银行", tenant_id=_tenant())
+        if source == "cmb":
+            return sy.sync_cmb_product(db, code, pages=pages, channel_org=ch or "招商银行", tenant_id=_tenant())
+        if source == "ccb":
+            return sy.sync_ccb_product(db, code, channel_org=ch or "建设银行", tenant_id=_tenant())
+        if source == "bocwm":
+            return sy.sync_bocwm_product(db, code, pages=pages, channel_org=ch, tenant_id=_tenant())
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(400, str(exc))
+    raise HTTPException(400, "不支持的银行来源（可选 icbc / cmb / ccb / bocwm）")
+
+
+@app.post("/api/instruments/{inst_key:path}/refresh")
+def refresh_instrument_endpoint(inst_key: str, db: Session = Depends(get_db)):
+    try:
+        return sy.refresh_single_instrument(db, inst_key, _tenant())
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/compare")
+def compare_instruments(keys: str = Query(..., min_length=1, max_length=500), db: Session = Depends(get_db)):
+    ks = [k.strip() for k in keys.split(",") if k.strip()]
+    return {"items": sy.build_compare_bundles(db, ks, _tenant())}
+
+
+import threading as _threading
+
+_BANK_POOL_SEED = {"running": False, "done": 0, "total": 0, "message": ""}
+_BANK_POOL_LOCK = _threading.Lock()
+
+
+@app.get("/api/public-bank-pool")
+def public_bank_pool(db: Session = Depends(get_db)):
+    insts = db.scalars(select(Instrument).where(
+        Instrument.tenant_id == _tenant(), Instrument.asset_type == "bank_wealth",
+        Instrument.provider.in_(["bocwm", "icbc", "cmb", "ccb"]),
+    )).all()
+    keys = [i.provider_key for i in insts if not (lg.safe_json(i.meta_json).get("demo_seed"))]
+    return {"items": sy.build_compare_bundles(db, keys, _tenant()), "seed_state": dict(_BANK_POOL_SEED)}
+
+
+@app.post("/api/public-bank-pool/seed")
+def seed_public_bank_pool():
+    import threading
+    with _BANK_POOL_LOCK:
+        if _BANK_POOL_SEED["running"]:
+            return {"ok": True, "already_running": True, "state": dict(_BANK_POOL_SEED)}
+        _BANK_POOL_SEED.update({"running": True, "done": 0, "total": 0, "message": "正在拉取精选银行池…"})
+
+    def _run():
+        from .db import SessionLocal as _SL
+        s = _SL()
+        try:
+            icbc_codes = ["20G2901B", "DZZQ1901", "23G2000E", "18G0101J"]
+            cmb_codes = ["7007", "107601A", "107388A"]
+            boc_codes = ["LXTT54A", "WFGPJAY7DCYQA", "CYQESGYX14DA"]
+            ccb_codes = ["JXFXZDCY30D070302", "2501XO042A0000000"]
+            total = len(icbc_codes) + len(cmb_codes) + len(boc_codes) + len(ccb_codes)
+            _BANK_POOL_SEED["total"] = total
+            for fn, lst, label in [
+                (lambda c: sy.sync_icbc_product(s, c, pages=1, watch=False, tenant_id=_tenant()), icbc_codes, "工行"),
+                (lambda c: sy.sync_cmb_product(s, c, pages=1, watch=False, tenant_id=_tenant()), cmb_codes, "招行"),
+                (lambda c: sy.sync_bocwm_product(s, c, pages=1, watch=False, tenant_id=_tenant()), boc_codes, "中银"),
+                (lambda c: sy.sync_ccb_product(s, c, pages=1, watch=False, tenant_id=_tenant()), ccb_codes, "建行"),
+            ]:
+                for code in lst:
+                    try:
+                        fn(code)
+                        _BANK_POOL_SEED["message"] = f"已同步{label} {code}"
+                    except Exception as exc:
+                        s.rollback()
+                        _BANK_POOL_SEED["message"] = f"{code} 暂未成功：{str(exc)[:60]}"
+                    _BANK_POOL_SEED["done"] += 1
+        finally:
+            s.close()
+            _BANK_POOL_SEED["running"] = False
+
+    threading.Thread(target=_run, daemon=True, name="np-seed-bank-pool").start()
+    return {"ok": True, "started": True, "state": dict(_BANK_POOL_SEED)}
+
+
+@app.get("/api/ccb/catalog")
+def ccb_catalog_query(keyword: str = "", manager: str = "", only_income: bool = False, sort_by: str = "date",
+                      limit: int = 40, offset: int = 0):
+    from .services import ccb_catalog as cc
+    items = cc.search_local_catalog(keyword, limit=limit, manager=manager, only_income=only_income, sort_by=sort_by, offset=offset)
+    total = cc.count_filtered(keyword, manager, only_income)
+    return {"items": items, "total_filtered": total, "state": cc.progress()}
+
+
+@app.post("/api/ccb/catalog/refresh")
+def ccb_catalog_refresh(body: dict = Body(default={})):
+    from .services import ccb_catalog as cc
+    sp = body.get("start_page")
+    ep = body.get("end_page")
+    return cc.start_background_refresh(int(sp) if sp else None, int(ep) if ep else None)
+
+
+@app.get("/api/ccb/catalog/progress")
+def ccb_catalog_progress():
+    from .services import ccb_catalog as cc
+    return cc.progress()
+
+
+@app.post("/api/ccb/lookup-code")
+def ccb_lookup_and_add(body: dict = Body(...), db: Session = Depends(get_db)):
+    """按 17 位产品代码精确查询建行目录并同步历史净值（1 次列表请求 + 历史序列）。"""
+    code = (body.get("code") or "").strip()
+    if not code:
+        raise HTTPException(400, "请输入建行产品代码")
+    from .services import ccb_catalog as cc
+    try:
+        raw = ccb.find_by_code(code)
+        # 顺手写入本地目录缓存
+        cache = cc.merge_items(cc.load_cache(), [raw])
+        cc._save_cache(cache)
+        res = sy.sync_ccb_product(db, raw["product_code"], item_hint=raw, channel_org=body.get("channel_org") or "建设银行", tenant_id=_tenant())
+        return {"ok": True, "result": res}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(400, str(exc))
+
+
 @app.get("/api/search/unified")
 def search_unified(q: str = Query(min_length=1, max_length=500), limit: int = 10, db: Session = Depends(get_db)):
     return sa.unified_search(db, q, limit=min(max(limit, 4), 30), tenant_id=_tenant())
@@ -582,7 +722,8 @@ def quick_add_endpoint(body: dict = Body(...), db: Session = Depends(get_db)):
     q = str(body.get("q") or "").strip()
     if not q:
         raise HTTPException(400, "请输入或粘贴产品代码/名称/链接")
-    return sa.quick_add(db, q, channel_org=str(body.get("channel_org") or ""), watchlisted=bool(body.get("watchlisted", True)), tenant_id=_tenant())
+    return sa.quick_add(db, q, channel_org=str(body.get("channel_org") or ""), watchlisted=bool(body.get("watchlisted", True)), tenant_id=_tenant(),
+                        preferred_provider_key=str(body.get("preferred_provider_key") or ""))
 
 
 @app.post("/api/import/parse-text")

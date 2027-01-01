@@ -12,8 +12,11 @@ from sqlalchemy.orm import Session
 from ..config import CACHE_DIR, DEFAULT_FUND_CODES, DEFAULT_REPO_SECIDS, DEFAULT_TENANT_ID
 from ..models import Instrument, MarketQuote, FetchLog
 from ..providers import bocwm_wealth as boc
+from ..providers import ccb_wealth as ccb
+from ..providers import cmb_wealth as cmb
 from ..providers import eastmoney_fund as em
 from ..providers import fund_holdings as fh
+from ..providers import icbc_wealth as icbc
 from ..providers import tencent_quote as tq
 from ..providers.http import ProviderError
 from . import ledger as lg
@@ -302,15 +305,216 @@ def sync_bocwm_batch(db: Session, share_codes: list[str], pages: int = 1, tenant
     return {"ok": ok > 0 or not out, "succeeded": ok, "failed": len(out) - ok, "results": out}
 
 
+def _term_from_name(name: str) -> str:
+    mg = re.search(r'(\d+)\s*天', name or "")
+    if mg:
+        return f"{mg.group(1)}天"
+    if re.search(r'天天|日开|每日', name or ""):
+        return "每日开放"
+    return ""
+
+
+def sync_icbc_product(db: Session, share_code: str, pages: int = 2, channel_org: str = "工商银行",
+                      name_hint: str = "", manager_org: str = "", watch: bool = True,
+                      tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    t0 = time.perf_counter()
+    try:
+        data = icbc.fetch_nav_series(share_code, pages=pages, manager_org=manager_org, name_hint=name_hint)
+    except Exception as exc:
+        _log(db, "icbc", "nav_series", "error", t0, 0, "", str(exc), None, tenant_id)
+        raise
+    name = name_hint or data.get("name") or share_code
+    inst = lg.upsert_instrument(db, {
+        "asset_type": "bank_wealth", "name": name, "manager_org": data.get("manager_org") or manager_org or "工银理财有限责任公司",
+        "channel_org": channel_org or "工商银行", "share_code": data["product_code"], "provider": "icbc",
+        "unit_kind": data["unit_kind"], "term_text": _term_from_name(name), "external_id": "",
+        "currency": data.get("currency") or "CNY", "watchlisted": watch,
+        "meta": {"detail_url": data.get("detail_url"), "unit_kind": data["unit_kind"], "table_type": data.get("table_type"), "income_disclosed": True},
+    }, tenant_id)
+    inst.unit_kind = data["unit_kind"]
+    db.commit()
+    n = lg.upsert_income_rows(db, inst.id, data["income_rows"], "icbc_official", tenant_id) if data["unit_kind"] == "income" else \
+        lg.upsert_nav_rows(db, inst.id, data["nav_rows"], "icbc_official", tenant_id)
+    auto_n = lg.auto_confirm_pending_for_nav(db, inst.id, tenant_id)
+    rows = data["income_rows"] if data["unit_kind"] == "income" else data["nav_rows"]
+    as_of = rows[-1]["date"] if rows else ""
+    _log(db, "icbc", "nav_series", "ok", t0, n, as_of,
+         f"工行门户 {data['unit_kind']}（tableType={data.get('table_type')}）同步 {n} 条，自动确认 {auto_n} 笔", inst.id, tenant_id)
+    return {"ok": True, "instrument_id": inst.id, "db_id": inst.id, "provider_key": inst.provider_key,
+            "product_code": data["product_code"], "reg_code": inst.reg_code or "", "name": inst.name,
+            "manager_org": inst.manager_org, "unit_kind": data["unit_kind"], "records": n, "as_of": as_of, "auto_confirmed": auto_n}
+
+
+def sync_icbc_batch(db: Session, share_codes: list[str], pages: int = 2, tenant_id: int = DEFAULT_TENANT_ID, watch: bool = True, channel_org: str = "工商银行") -> dict:
+    out = []
+    for sc in list(dict.fromkeys(s.strip() for s in share_codes if s and s.strip())):
+        try:
+            out.append(sync_icbc_product(db, sc, pages=pages, tenant_id=tenant_id, watch=watch, channel_org=channel_org))
+        except Exception as exc:
+            db.rollback()
+            _log(db, "icbc", "nav_series", "error", time.perf_counter(), 0, "", str(exc), None, tenant_id)
+            out.append({"ok": False, "code": sc, "error": str(exc)})
+    ok = sum(1 for r in out if r.get("ok"))
+    return {"ok": ok > 0 or not out, "succeeded": ok, "failed": len(out) - ok, "results": out}
+
+
+def sync_cmb_product(db: Session, share_code: str, pages: int = 2, channel_org: str = "招商银行",
+                     item_hint: dict | None = None, watch: bool = True, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    t0 = time.perf_counter()
+    try:
+        data = cmb.fetch_nav_series(share_code, pages=pages, item_hint=item_hint)
+    except Exception as exc:
+        _log(db, "cmb", "nav_series", "error", t0, 0, "", str(exc), None, tenant_id)
+        raise
+    inc_disclosed = data.get("income_disclosed", True)
+    extra_m = data.get("extra_metrics") or {}
+    note = ""
+    if data["unit_kind"] == "income" and not inc_disclosed:
+        note = "招行公开页未披露万份收益（--），按1.0净值锚定估值"
+    elif (data.get("meta") or {}).get("income_placeholder_skipped") and data["unit_kind"] == "nav":
+        note = "部分万份收益为占位0已剔除"
+    inst = lg.upsert_instrument(db, {
+        "asset_type": "bank_wealth", "name": data.get("name") or share_code,
+        "manager_org": data.get("manager_org") or "招银理财有限责任公司",
+        "channel_org": channel_org or "招商银行", "share_code": data["product_code"], "provider": "cmb",
+        "unit_kind": data["unit_kind"], "term_text": data.get("term_text") or _term_from_name(data.get("name") or ""),
+        "risk_level": data.get("risk_level") or "", "external_id": data["product_code"],
+        "reg_code": data.get("reg_code") or "", "currency": data.get("currency") or "CNY", "watchlisted": watch,
+        "meta": {
+            "detail_url": data.get("detail_url"), "unit_kind": data["unit_kind"], "income_disclosed": inc_disclosed,
+            "extra_metrics": extra_m, "full_name": data.get("full_name") or "",
+            "income_placeholder_skipped": (data.get("meta") or {}).get("income_placeholder_skipped", 0),
+        },
+    }, tenant_id)
+    inst.unit_kind = data["unit_kind"]
+    if data.get("reg_code") and not inst.reg_code:
+        inst.reg_code = data["reg_code"]
+    db.commit()
+    n = lg.upsert_income_rows(db, inst.id, data["income_rows"], "cmb_official", tenant_id) if data["unit_kind"] == "income" else \
+        lg.upsert_nav_rows(db, inst.id, data["nav_rows"], "cmb_official", tenant_id)
+    auto_n = lg.auto_confirm_pending_for_nav(db, inst.id, tenant_id)
+    rows = data["income_rows"] if data["unit_kind"] == "income" else data["nav_rows"]
+    as_of = rows[-1]["date"] if rows else ""
+    _log(db, "cmb", "nav_series", "ok", t0, n, as_of,
+         f"招行公开平台 {data['unit_kind']} 同步 {n} 条，自动确认 {auto_n} 笔" + (f"；{note}" if note else ""), inst.id, tenant_id)
+    return {"ok": True, "instrument_id": inst.id, "db_id": inst.id, "provider_key": inst.provider_key,
+            "product_code": data["product_code"], "reg_code": inst.reg_code or "", "name": inst.name,
+            "manager_org": inst.manager_org, "unit_kind": data["unit_kind"], "income_disclosed": inc_disclosed,
+            "note": note, "records": n, "as_of": as_of, "auto_confirmed": auto_n}
+
+
+def sync_cmb_batch(db: Session, share_codes: list[str], pages: int = 2, tenant_id: int = DEFAULT_TENANT_ID, watch: bool = True, channel_org: str = "招商银行") -> dict:
+    out = []
+    for sc in list(dict.fromkeys(s.strip() for s in share_codes if s and s.strip())):
+        try:
+            out.append(sync_cmb_product(db, sc, pages=pages, tenant_id=tenant_id, watch=watch, channel_org=channel_org))
+        except Exception as exc:
+            db.rollback()
+            _log(db, "cmb", "nav_series", "error", time.perf_counter(), 0, "", str(exc), None, tenant_id)
+            out.append({"ok": False, "code": sc, "error": str(exc)})
+    ok = sum(1 for r in out if r.get("ok"))
+    return {"ok": ok > 0 or not out, "succeeded": ok, "failed": len(out) - ok, "results": out}
+
+
+_CCB_MANAGER_FULL = {
+    "建信理财": "建信理财有限责任公司", "中邮理财": "中邮理财有限责任公司", "招银理财": "招银理财有限责任公司",
+    "信银理财": "信银理财有限责任公司", "光大理财": "光大理财有限责任公司", "兴银理财": "兴银理财有限责任公司",
+    "民生理财": "民生理财有限责任公司", "浦银理财": "浦银理财有限责任公司", "平安理财": "平安理财有限责任公司",
+    "工银理财": "工银理财有限责任公司", "中银理财": "中银理财有限责任公司", "农银理财": "农银理财有限责任公司",
+    "交银理财": "交银理财有限责任公司", "贝莱德建信": "贝莱德建信理财有限责任公司",
+}
+
+
+def sync_ccb_product(db: Session, share_code: str, channel_org: str = "建设银行",
+                     name_hint: str = "", item_hint: dict | None = None, watch: bool = True,
+                     tenant_id: int = DEFAULT_TENANT_ID, pages: int = 1) -> dict:
+    t0 = time.perf_counter()
+    try:
+        data = ccb.fetch_nav_series(share_code, item_hint=item_hint)
+    except Exception as exc:
+        _log(db, "ccb", "nav_series", "error", t0, 0, "", str(exc), None, tenant_id)
+        raise
+    short_m = data.get("manager_short") or data.get("manager_org") or ""
+    mgr_full = _CCB_MANAGER_FULL.get(short_m, data.get("manager_org") or short_m)
+    name = name_hint or data.get("name") or share_code
+    inst = lg.upsert_instrument(db, {
+        "asset_type": "bank_wealth", "name": name, "manager_org": mgr_full,
+        "channel_org": channel_org or "建设银行", "share_code": data["product_code"], "provider": "ccb",
+        "unit_kind": data["unit_kind"], "term_text": data.get("term_text") or _term_from_name(name),
+        "external_id": data.get("market_id") or "", "currency": data.get("currency") or "CNY", "watchlisted": watch,
+        "meta": {
+            "detail_url": data.get("detail_url"), "unit_kind": data["unit_kind"], "manager_short": short_m,
+            "sub_type": data.get("sub_type"), "market_id": data.get("market_id"), "agency_id": data.get("agency_id"),
+            "income_disclosed": True,
+        },
+    }, tenant_id)
+    inst.unit_kind = data["unit_kind"]
+    db.commit()
+    n = lg.upsert_income_rows(db, inst.id, data["income_rows"], "ccb_official", tenant_id) if data["unit_kind"] == "income" else \
+        lg.upsert_nav_rows(db, inst.id, data["nav_rows"], "ccb_official", tenant_id)
+    auto_n = lg.auto_confirm_pending_for_nav(db, inst.id, tenant_id)
+    rows = data["income_rows"] if data["unit_kind"] == "income" else data["nav_rows"]
+    as_of = rows[-1]["date"] if rows else ""
+    _log(db, "ccb", "nav_series", "ok", t0, n, as_of,
+         f"建行公开渠道 {data['unit_kind']}（SubTp={data.get('sub_type')}）同步 {n} 条，自动确认 {auto_n} 笔", inst.id, tenant_id)
+    return {"ok": True, "instrument_id": inst.id, "db_id": inst.id, "provider_key": inst.provider_key,
+            "product_code": data["product_code"], "reg_code": "", "name": inst.name, "manager_org": inst.manager_org,
+            "unit_kind": data["unit_kind"], "records": n, "as_of": as_of, "auto_confirmed": auto_n,
+            "currency": data.get("currency") or "CNY"}
+
+
+def refresh_single_instrument(db: Session, inst_id_or_key, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+    """通用单只刷新：按资产主档的 provider 自动路由到对应上游，不让用户关心数据源。"""
+    q = select(Instrument).where(Instrument.tenant_id == tenant_id)
+    if str(inst_id_or_key).isdigit():
+        inst = db.scalar(q.where(Instrument.id == int(inst_id_or_key)))
+    else:
+        inst = db.scalar(q.where(Instrument.provider_key == str(inst_id_or_key)))
+    if inst is None:
+        raise ValueError("资产不存在")
+    if inst.provider == "eastmoney" and inst.fund_code:
+        r = sync_funds_batch(db, [inst.fund_code], pages=1, watch=inst.watchlisted, tenant_id=tenant_id)
+        return {"provider": "eastmoney", "result": r["results"][0] if r["results"] else r}
+    if inst.provider == "bocwm":
+        return {"provider": "bocwm", "result": sync_bocwm_product(db, inst.share_code, pages=1, watch=inst.watchlisted, tenant_id=tenant_id)}
+    if inst.provider == "icbc":
+        return {"provider": "icbc", "result": sync_icbc_product(db, inst.share_code, pages=1, channel_org=inst.channel_org or "工商银行", manager_org=inst.manager_org or "", watch=inst.watchlisted, tenant_id=tenant_id)}
+    if inst.provider == "cmb":
+        return {"provider": "cmb", "result": sync_cmb_product(db, inst.share_code, pages=1, channel_org=inst.channel_org or "招商银行", watch=inst.watchlisted, tenant_id=tenant_id)}
+    if inst.provider == "ccb":
+        meta = lg.safe_json(inst.meta_json)
+        hint = None
+        if meta.get("market_id") and meta.get("agency_id"):
+            hint = {"product_code": inst.share_code, "market_id": meta["market_id"], "agency_id": meta["agency_id"], "sub_type": meta.get("sub_type") or ""}
+        return {"provider": "ccb", "result": sync_ccb_product(db, inst.share_code, channel_org=inst.channel_org or "建设银行", name_hint=inst.name, item_hint=hint, watch=inst.watchlisted, tenant_id=tenant_id)}
+    if inst.provider == "tencent" and inst.secid:
+        return {"provider": "tencent", "result": sync_quotes_batch(db, [inst.secid], create_missing=False, tenant_id=tenant_id)}
+    raise ValueError(f"该资产（provider={inst.provider}）暂不支持一键自动抓源，可通过补录净值或 CSV 导入更新")
+
+
 def refresh_watchlist(db: Session, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
     insts = db.scalars(select(Instrument).where(Instrument.tenant_id == tenant_id)).all()
-    fund_codes = [i.fund_code for i in insts if i.fund_code and (i.watchlisted or i.id in _held_ids(db, tenant_id)) and i.provider == "eastmoney"]
-    boc_codes = [i.share_code for i in insts if i.provider == "bocwm" and i.share_code and (i.watchlisted or i.id in _held_ids(db, tenant_id))]
-    secids = [i.secid for i in insts if i.secid and (i.watchlisted or i.id in _held_ids(db, tenant_id)) and i.provider == "tencent"]
+    active_ids = _held_ids(db, tenant_id)
+    act = [i for i in insts if (i.watchlisted or i.id in active_ids)]
+    fund_codes = [i.fund_code for i in act if i.fund_code and i.provider == "eastmoney"]
+    boc_codes = [i.share_code for i in act if i.provider == "bocwm" and i.share_code]
+    icbc_codes = [i.share_code for i in act if i.provider == "icbc" and i.share_code]
+    cmb_codes = [i.share_code for i in act if i.provider == "cmb" and i.share_code]
+    secids = [i.secid for i in act if i.secid and i.provider == "tencent"]
     r_funds = sync_funds_batch(db, fund_codes, pages=1, watch=False, tenant_id=tenant_id) if fund_codes else {"succeeded": 0, "failed": 0}
     r_boc = sync_bocwm_batch(db, boc_codes, pages=1, tenant_id=tenant_id, watch=False) if boc_codes else {"succeeded": 0, "failed": 0}
+    r_icbc = sync_icbc_batch(db, icbc_codes, pages=1, tenant_id=tenant_id, watch=False) if icbc_codes else {"succeeded": 0, "failed": 0}
+    r_cmb = sync_cmb_batch(db, cmb_codes, pages=1, tenant_id=tenant_id, watch=False) if cmb_codes else {"succeeded": 0, "failed": 0}
+    ccb_codes = [i.share_code for i in act if i.provider == "ccb" and i.share_code]
+    r_ccb = []
+    for sc in ccb_codes[:30]:
+        try:
+            r_ccb.append(sync_ccb_product(db, sc, pages=1, tenant_id=tenant_id, watch=False))
+        except Exception as exc:
+            db.rollback()
+            r_ccb.append({"ok": False, "code": sc, "error": str(exc)})
     r_quotes = sync_quotes_batch(db, secids, create_missing=False, tenant_id=tenant_id) if secids else {"ok": True, "saved": 0}
-    return {"funds": r_funds, "bank_wealth": r_boc, "quotes": r_quotes, "finished_at": datetime.now().isoformat(timespec="seconds")}
+    return {"funds": r_funds, "bank_wealth": r_boc, "icbc": r_icbc, "cmb": r_cmb, "ccb": r_ccb, "quotes": r_quotes, "finished_at": datetime.now().isoformat(timespec="seconds")}
 
 
 def _held_ids(db: Session, tenant_id: int) -> set[int]:
@@ -332,7 +536,7 @@ def build_public_snapshot(db: Session, include_catalog_limit: int = 0) -> tuple[
     public_items = []
     for inst in insts:
         meta = lg.safe_json(inst.meta_json)
-        if meta.get("demo_seed") or inst.provider not in ("eastmoney", "tencent", "bocwm"):
+        if meta.get("demo_seed") or inst.provider not in ("eastmoney", "tencent", "bocwm", "icbc", "cmb", "ccb"):
             continue
         # 公开序列最多 120 条供前端画图
         if inst.unit_kind == "income":
@@ -379,7 +583,12 @@ def build_public_snapshot(db: Session, include_catalog_limit: int = 0) -> tuple[
         d["top10_holdings"] = meta.get("top10_holdings") or []
         d["top10_quarter"] = meta.get("top10_quarter")
         d["own_top10_estimate"] = meta.get("own_top10_estimate")
+        d["income_disclosed"] = meta.get("income_disclosed", True)
+        d["extra_metrics"] = meta.get("extra_metrics") or {}
         d["detail_url"] = meta.get("detail_url") or (f"https://fund.eastmoney.com/{inst.fund_code}.html" if inst.fund_code else "")
+        # 目录/选品列表轻量展示所需的近期万份收益摘要（仅 income 型附带最近 7 条序列给对比/抽屉，减少二次请求）
+        if inst.unit_kind == "income" and inst.provider in ("icbc", "cmb", "ccb", "bocwm"):
+            d["recent_income_tail"] = series[-7:]
         public_items.append(d)
 
     # 仅导出公开页面来源的额度快照（私人手动备注不带入公共仓库）
@@ -424,3 +633,49 @@ def build_public_snapshot(db: Session, include_catalog_limit: int = 0) -> tuple[
         except Exception:
             catalog_payload = None
     return payload, catalog_payload
+
+
+def build_compare_bundles(db: Session, keys: list[str], tenant_id: int = DEFAULT_TENANT_ID) -> list[dict]:
+    """为“换品对比”生成精简可比较产品包（与静态快照 instruments 字段形状一致）。"""
+    from ..models import IncomePoint, NavPoint
+    from .calc_pure import compute_instrument_metrics
+    clean_keys = list(dict.fromkeys(k for k in keys if k))[:8]
+    if not clean_keys:
+        return []
+    int_ids = [int(k) for k in clean_keys if str(k).isdigit()]
+    cond = Instrument.provider_key.in_(clean_keys)
+    if int_ids:
+        cond = cond | Instrument.id.in_(int_ids)
+    insts = db.scalars(select(Instrument).where(Instrument.tenant_id == tenant_id, cond)).all()
+    out = []
+    today = date.today()
+    for inst in insts:
+        meta = lg.safe_json(inst.meta_json)
+        series = []
+        pm = {}
+        inc_map = {}
+        if inst.unit_kind == "income":
+            rows = db.scalars(select(IncomePoint).where(IncomePoint.tenant_id == tenant_id, IncomePoint.instrument_id == inst.id).order_by(IncomePoint.income_date.desc()).limit(120)).all()
+            inc_map = {r.income_date.isoformat(): {"wanshou": r.wanshou, "yield7d_pct": r.yield7d_pct} for r in reversed(rows)}
+            series = [{"date": k, "wanshou": v["wanshou"], "yield7d_pct": v.get("yield7d_pct")} for k, v in sorted(inc_map.items())][-90:]
+        elif inst.unit_kind == "market":
+            qs = db.scalars(select(MarketQuote).where(MarketQuote.tenant_id == tenant_id, MarketQuote.instrument_id == inst.id, MarketQuote.kind == "market").order_by(MarketQuote.quote_time.desc()).limit(480)).all()
+            for q in qs:
+                pm.setdefault(q.quote_time.date().isoformat(), q.price)
+        if not inc_map and not pm and inst.unit_kind != "income":
+            rows = db.scalars(select(NavPoint).where(NavPoint.tenant_id == tenant_id, NavPoint.instrument_id == inst.id).order_by(NavPoint.nav_date.desc()).limit(120)).all()
+            pm = {r.nav_date.isoformat(): r.unit_nav for r in reversed(rows)}
+        if pm:
+            series = [{"date": k, "unit_nav": v} for k, v in sorted(pm.items())][-90:]
+        m = compute_instrument_metrics({"unit_kind": inst.unit_kind, "asset_type": inst.asset_type, "income_map": inc_map, "price_map": pm}, today)
+        d = lg.instrument_to_dict(inst)
+        d["db_id"] = inst.id
+        d["id"] = inst.provider_key
+        d["ref"] = inst.provider_key
+        d["metrics"] = m
+        d["series"] = series
+        d["income_disclosed"] = meta.get("income_disclosed", True)
+        d["extra_metrics"] = meta.get("extra_metrics") or {}
+        d["detail_url"] = meta.get("detail_url") or (f"https://fund.eastmoney.com/{inst.fund_code}.html" if inst.fund_code else "")
+        out.append(d)
+    return out

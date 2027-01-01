@@ -131,7 +131,7 @@ def test_python_js_domain_parity():
         assert set(py_pos.keys()) == set(js_pos.keys()), f"[{label}] 持仓分组不一致"
         for key, pp in py_pos.items():
             jp = js_pos[key]
-            for f in ("shares", "market_value", "cost_total", "float_pnl", "realized_pnl", "period_gain", "period_external_flow"):
+            for f in ("shares", "market_value", "cost_total", "float_pnl", "realized_pnl", "period_gain", "period_external_flow", "latest_gain"):
                 assert abs(pp[f] - jp[f]) < 0.04, f"[{label}] position {key}.{f}: {pp[f]} vs {jp[f]}"
             for f in ("xirr_pct", "period_xirr_pct"):
                 assert (pp[f] is None and jp[f] is None) or abs(pp[f] - jp[f]) < 0.06, f"[{label}] {key}.{f}: {pp[f]} vs {jp[f]}"
@@ -139,6 +139,14 @@ def test_python_js_domain_parity():
             assert abs(sum(s["gain"] for s in pp["series"]) - round(pp["period_gain"], 2)) < 0.02, f"[{label}] py {key} 日收益求和不对齐"
             assert abs(sum(s["gain"] for s in jp["series"]) - round(jp["period_gain"], 2)) < 0.02, f"[{label}] js {key} 日收益求和不对齐"
             assert len(pp["series"]) == len(jp["series"]), f"[{label}] {key} series 长度不一致"
+
+        pys = py_pres["yesterday_summary"]
+        jss = js["pres"]["yesterday_summary"]
+        assert pys["expected_date"] == jss["expected_date"]
+        assert pys["updated_count"] == jss["updated_count"] and pys["stale_count"] == jss["stale_count"] and pys["total_count"] == jss["total_count"]
+        assert abs(pys["yesterday_settled_gain"] - jss["yesterday_settled_gain"]) < 0.04, f"[{label}] yesterday_settled_gain 不一致"
+        assert abs(pys["latest_gain_total"] - jss["latest_gain_total"]) < 0.04
+        assert [(x["key"], x["val_date"], x["is_updated_to_yesterday"]) for x in pys["items"]] == [(x["key"], x["val_date"], x["is_updated_to_yesterday"]) for x in jss["items"]]
 
         py_rules = cp.evaluate_rules(data, py_pres)
         assert len(py_rules) == len(js["rules"]), f"[{label}] rules 数量不一致 py={len(py_rules)} js={len(js['rules'])}"

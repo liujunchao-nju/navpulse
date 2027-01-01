@@ -265,8 +265,9 @@
     return { ok: true };
   }
 
-  // 余额型唯一真源逐日重放：流水增减余额，人工快照同日校准差额计入资本流而不虚增收益
-  function replayBalanceTimeline(txs, manualSnaps, startDayNum, endDayNum) {
+  // 余额型唯一真源逐日重放：流水增减余额，人工快照同日校准差额计入资本流而不虚增收益；
+  // 万份收益型（传 incomeMap 时）在无手工快照的日期自动按“期初余额×万份收益/10000”复利计息（T+1 起息）。
+  function replayBalanceTimeline(txs, manualSnaps, startDayNum, endDayNum, incomeMap) {
     var startDay = typeof startDayNum === "string" ? dparse(startDayNum) : startDayNum;
     var endDay = typeof endDayNum === "string" ? dparse(endDayNum) : endDayNum;
     var conf = (txs || []).filter(function (t) {
@@ -294,6 +295,7 @@
 
     var records = [], bal = 0, prevMv = 0, netInvestedAll = 0, minBal = 0, divIncome = 0;
     for (var cur = startDay; cur <= endDay; cur++) {
+      var balBeforeTx = bal;
       var dayTxBalDelta = 0, dayTxPrincipalCf = 0, list = txByDay[cur] || [];
       for (var i = 0; i < list.length; i++) {
         var t = list[i];
@@ -459,7 +461,7 @@
       if (ga.iid < gb.iid) return -1; if (ga.iid > gb.iid) return 1; return ga.aid - gb.aid;
     });
 
-    var positions = [], groupDaily = {}, groupMeta = {};
+    var positions = [], groupDaily = {}, groupMeta = {}, posDailyInfo = {};
     groupKeys.forEach(function (gk) {
       var iid = groupsMap[gk].iid, aid = groupsMap[gk].aid, inst = instruments[iid];
       var unitKind = inst.unit_kind || "nav", balanceBased = isBalanceBased(inst);
@@ -476,7 +478,7 @@
       var pm = {}, priceSeries = [], byDate = {}, st = { shares: 0, cost: 0, realized: 0, div: 0 };
       var netInvestedAll = 0, extNetInvestedAll = 0, divIncome = 0, xirrAllCfs = [];
       if (balanceBased) {
-        var rb = replayBalanceTimeline(tList, bList, tlStart, anchor);
+        var rb = replayBalanceTimeline(tList, bList, tlStart, anchor, unitKind === "income" ? (inst.income_map || null) : null);
         rb.records.forEach(function (rec) {
           byDate[rec.date] = { date: rec.date, mv: rec.mv, cf: rec.cf, cf_ext: rec.cf_ext, gain: rec.gain, shares: rec.mv !== 0 ? 1 : 0 };
           netInvestedAll += rec.cf;
@@ -573,6 +575,42 @@
       var accName = "未指定账户";
       (data.accounts || []).forEach(function (a) { if (Number(a.id) === aid) accName = a.name; });
 
+      var vdList = [];
+      if (unitKind === "income" && inst.income_map) {
+        Object.keys(inst.income_map).forEach(function (k) {
+          var v = inst.income_map[k], dn = dparse(k);
+          if (v && v.wanshou !== null && v.wanshou !== undefined && dn <= anchor) vdList.push(dn);
+        });
+      } else if (inst.price_map) {
+        Object.keys(inst.price_map).forEach(function (k) {
+          var v = inst.price_map[k], dn = dparse(k);
+          if (v !== null && v !== undefined && dn <= anchor) vdList.push(dn);
+        });
+      }
+      vdList = Array.from(new Set(vdList)).sort(function (a, b) { return a - b; });
+      var valDay = vdList.length ? vdList[vdList.length - 1] : null;
+      var prevValDay = vdList.length >= 2 ? vdList[vdList.length - 2] : null;
+      var vdIso = valDay !== null ? fromDayNum(valDay) : priceDateStr;
+      var gainOnVd = 0;
+      if (unitKind === "income" && valDay !== null) {
+        var entryI = (inst.income_map || {})[fromDayNum(valDay)] || {};
+        var wvI = entryI.wanshou;
+        var basePrin = 0;
+        tList.forEach(function (t) {
+          var cdT = dparse(t.confirm_date);
+          if (cdT < valDay) {
+            var amT = t.amount !== null && t.amount !== undefined ? Number(t.amount) : Number(t.net_amount || 0);
+            if (t.side === "BUY") basePrin += amT;
+            else if (t.side === "SELL") basePrin -= amT;
+          }
+        });
+        if (basePrin < 0) basePrin = 0;
+        if (wvI !== null && wvI !== undefined && basePrin > 0) gainOnVd = Math.round(basePrin * Number(wvI) / 10000 * 1e6) / 1e6;
+      } else {
+        gainOnVd = (valDay !== null && byDate[valDay]) ? byDate[valDay].gain : 0;
+      }
+      posDailyInfo[iid + ":" + aid] = { val_date: vdIso, prev_val_date: prevValDay !== null ? fromDayNum(prevValDay) : null, gain: gainOnVd };
+
       positions.push({
         key: iid + ":" + aid, instrument_id: iid, account_id: aid, account_name: aid ? accName : "未指定账户",
         name: inst.name || "", asset_type: inst.asset_type || "", unit_kind: unitKind, currency: currency,
@@ -588,6 +626,7 @@
         dietz_pct: dv !== null ? r4(dv * 100) : null, xirr_pct: xv !== null ? r4(xv * 100) : null,
         period_xirr_pct: px !== null ? r4(px * 100) : null,
         has_oversell_anomaly: !!st.oversellAnomaly,
+        latest_gain: r2(gainOnVd), latest_gain_date: vdIso,
         reconcile_diff: r6(reconcileDiff), series: cleanSeries,
       });
     });
@@ -678,6 +717,45 @@
       positions: positions, series: comboSeries,
       by_asset_type: Object.keys(byAt).map(function (k) { return byAt[k]; }).sort(function (a, b) { return b.market_value - a.market_value; }),
       by_channel: Object.keys(byCh).map(function (k) { return byCh[k]; }).sort(function (a, b) { return b.market_value - a.market_value; }),
+      yesterday_summary: Object.assign(computeYesterdaySummary(positions, posDailyInfo, anchor), {
+        estimate_note: "万份收益型按估值日前净本金×官方万份收益估算，净值型按最新净值差计算；实际结息与费率以管理人确认为准",
+      }),
+    };
+  }
+
+  function computeYesterdaySummary(positions, posDailyInfo, anchor) {
+    var expectedIso = fromDayNum(anchor - 1);
+    var items = [];
+    positions.forEach(function (p) {
+      if ((p.currency || "CNY") !== "CNY" || Number(p.market_value || 0) <= 0.01) return;
+      var info = posDailyInfo[p.key] || {};
+      var vd = info.val_date;
+      if (!vd) return;
+      var g = Number(info.gain || 0);
+      var up = vd >= expectedIso;
+      items.push({
+        key: p.key, instrument_id: p.instrument_id, name: p.name, unit_kind: p.unit_kind, account_name: p.account_name,
+        val_date: vd, prev_val_date: info.prev_val_date || null, latest_gain: r2(g), is_updated_to_yesterday: !!up,
+        market_value: r2(p.market_value || 0),
+      });
+    });
+    items.sort(function (a, b) {
+      if (a.val_date !== b.val_date) return a.val_date < b.val_date ? 1 : -1;
+      return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0);
+    });
+    var settled = 0, totalLatest = 0, upCnt = 0;
+    items.forEach(function (x) {
+      totalLatest += x.latest_gain;
+      if (x.is_updated_to_yesterday) { settled += x.latest_gain; upCnt += 1; }
+    });
+    return {
+      expected_date: expectedIso,
+      yesterday_settled_gain: r2(settled),
+      latest_gain_total: r2(totalLatest),
+      updated_count: upCnt,
+      stale_count: items.length - upCnt,
+      total_count: items.length,
+      items: items,
     };
   }
 

@@ -199,7 +199,7 @@
       var navItems = [
         { key: "overview", label: "总览", icon: ICONS.overview },
         { key: "ledger", label: "持仓账本", icon: ICONS.ledger },
-        { key: "products", label: "产品选品", icon: ICONS.products },
+        { key: "products", label: "选品与对比", icon: ICONS.products },
         { key: "quota", label: "额度监控", icon: ICONS.quota },
         { key: "signals", label: "信号与提醒", icon: ICONS.signals },
         { key: "tools", label: "工具与数据", icon: ICONS.tools },
@@ -207,7 +207,7 @@
       var viewTitles = {
         overview: ["资产与收益总览", "你的跨平台持仓全景、收益归属日历与最新条件信号"],
         ledger: ["持仓账本", "份额与在途分开记，系统替你跟踪确认、口径与对账"],
-        products: ["产品选品与自选", "粘贴代码或名称即可添加；份额代码、净值日期与口径一眼看清"],
+        products: ["选品与换品对比台", "建行/工行/招行/中银在售理财的万份收益与净值并列筛选、多产品并排对比"],
         quota: ["渠道额度监控", "额度快照按渠道记录并计时；过期快照永不触发“有额度”提醒"],
         signals: ["条件信号、提醒与区间复盘", "只呈现客观事实与阈值条件，买卖决策留给你"],
         tools: ["工具箱、数据与备份", "收益速算、来源健康度、导入导出与免费公开部署"],
@@ -225,6 +225,7 @@
       }
       applyTheme();
       watch([theme, colorScheme, hideAmounts], applyTheme);
+      var pickerViewHook = true; // 选品页进入时按需懒加载银行精选池（见下方 watch view）
 
       function toggleTheme(ev) { theme.value = theme.value === "dark" ? "light" : "dark"; if (ev && ev.currentTarget) safeCall("pulseOnce", ev.currentTarget, "pop-once", 280); }
       function toggleColorScheme() { colorScheme.value = colorScheme.value === "cn" ? "us" : "cn"; pushToast("info", colorScheme.value === "cn" ? "已切换为中国习惯：红涨绿跌" : "已切换为欧美习惯：绿涨红跌"); }
@@ -463,6 +464,10 @@
         if (view.value === v) return;
         view.value = v;
         try { history.replaceState(null, "", "#/" + v); } catch (e) {}
+        if (v === "products" && typeof picker !== "undefined" && !picker.poolLoaded) {
+          loadBankPool();
+          if (picker.channel === "ccb") loadCcbCatalog();
+        }
       }
       function syncHash() {
         var h = (location.hash || "").replace(/^#\/?/, "");
@@ -1571,7 +1576,375 @@
         },
       };
 
+      /* ---------- 昨日收益自动计算看板 + 建行/工行换品对比台 ---------- */
+      var yieldState = reactive({ refreshing: false, showDetail: false });
+      var ysSummary = computed(function () { return (ov.value && ov.value.yesterday_summary) || null; });
+
+      async function refreshForYield() {
+        if (yieldState.refreshing || syncing.value) return;
+        yieldState.refreshing = true;
+        try {
+          var r = await Api.syncWatchlist();
+          await loadAll(true);
+          var ys = ysSummary.value || {};
+          pushToast("ok", (Api.mode === "live" ? "持仓净值已巡检更新" : "已重新读取最新公开快照") + "：已更新 " + (ys.updated_count || 0) + "/" + (ys.total_count || 0) + " 只，昨日收益已重算");
+          yieldState.showDetail = true;
+        } catch (e) {
+          pushToast("error", "净值刷新未完成：" + (e.message || e));
+        } finally {
+          yieldState.refreshing = false;
+        }
+      }
+
+      var picker = reactive({
+        channel: "all", poolQ: "", poolLoading: false, poolLoaded: false, bankPool: [], poolSeedState: {},
+        ccbQ: "", ccbManager: "", ccbOnlyIncome: false, ccbSort: "date",
+        ccbItems: [], ccbTotal: 0, ccbPage: 1, ccbLimit: 20, ccbState: {}, ccbLoading: false, ccbCatalogLoaded: false,
+        codeLookup: "", lookupBusy: false, syncingKey: "", catalogSyncProgress: false,
+      });
+      var compareList = ref([]);
+      try { compareList.value = JSON.parse(localStorage.getItem("navpulse_compare") || "[]") || []; } catch (e) { compareList.value = []; }
+      watch(compareList, function (v) { try { localStorage.setItem("navpulse_compare", JSON.stringify(v.slice(0, 4))); } catch (e) {} }, { deep: true });
+      var compareModal = reactive({ items: [], loading: false });
+
+      var CHANNELS = [
+        { k: "all", t: "精选银行池" },
+        { k: "ccb", t: "建设银行在售" },
+        { k: "icbc", t: "工商银行" },
+        { k: "cmb", t: "招商银行" },
+        { k: "bocwm", t: "中银理财" },
+      ];
+
+      var filteredPoolCards = computed(function () {
+        var ch = picker.channel, q = (picker.poolQ || "").trim().toLowerCase();
+        return (picker.bankPool || []).filter(function (it) {
+          if (ch !== "all" && (it.provider || (String(it.provider_key || "").split(":")[0])) !== ch) return false;
+          if (!q) return true;
+          return String(it.name || "").toLowerCase().indexOf(q) >= 0 ||
+            String(it.share_code || "").toLowerCase().indexOf(q) >= 0 ||
+            String(it.manager_org || "").toLowerCase().indexOf(q) >= 0;
+        });
+      });
+
+      function cardKeyOf(it) {
+        return it.provider_key || it.key || ("ccb:" + (it.product_code || it.share_code || ""));
+      }
+
+      function normalizePoolCard(raw) {
+        var pk = raw.provider_key || raw.id;
+        var code = raw.share_code || raw.fund_code || (String(pk).split(":")[1]) || "";
+        return Object.assign({}, raw, {
+          provider_key: pk, id: pk, ref: raw.db_id || pk,
+          share_code: code, unit_kind: raw.unit_kind || "nav",
+          metrics: raw.metrics || {}, series: raw.series || [],
+          income_disclosed: raw.income_disclosed !== false,
+        });
+      }
+
+      async function loadBankPool() {
+        if (picker.poolLoading) return;
+        picker.poolLoading = true;
+        try {
+          var r = await Api.publicBankPool();
+          var list = (r.items || []).map(normalizePoolCard);
+          if (r.seed_state) picker.poolSeedState = r.seed_state;
+          picker.bankPool = list;
+          picker.poolLoaded = true;
+        } catch (e) {
+          pushToast("error", "精选池加载失败：" + (e.message || e));
+        } finally {
+          picker.poolLoading = false;
+        }
+      }
+
+      async function selectPickerChannel(ch) {
+        picker.channel = ch;
+        if (ch !== "ccb") {
+          if (!picker.poolLoaded || picker.channel === "all") await loadBankPool();
+        } else {
+          if (!picker.poolLoaded) loadBankPool();
+          loadCcbCatalog();
+        }
+      }
+
+      async function loadCcbCatalog() {
+        picker.ccbLoading = true;
+        try {
+          var r = await Api.ccbCatalog({
+            keyword: picker.ccbQ, manager: picker.ccbManager, only_income: picker.ccbOnlyIncome,
+            sort_by: picker.ccbSort, limit: picker.ccbLimit, offset: (picker.ccbPage - 1) * picker.ccbLimit,
+          });
+          picker.ccbItems = r.items || [];
+          picker.ccbTotal = r.total_filtered || 0;
+          picker.ccbState = r.state || {};
+          picker.ccbCatalogLoaded = true;
+        } catch (e) {
+          pushToast("error", "建行目录读取失败：" + (e.message || e));
+        } finally {
+          picker.ccbLoading = false;
+        }
+      }
+
+      var _ccbFilterTimer = null;
+      watch(function () { return [picker.ccbQ, picker.ccbManager, picker.ccbOnlyIncome, picker.ccbSort]; }, function () {
+        clearTimeout(_ccbFilterTimer);
+        _ccbFilterTimer = setTimeout(function () {
+          if (view.value === "products" && picker.channel === "ccb") {
+            picker.ccbPage = 1;
+            loadCcbCatalog();
+          }
+        }, 260);
+      }, { deep: true });
+
+      function ccbChangePage(delta) {
+        var np = picker.ccbPage + delta;
+        if (np < 1 || (np - 1) * picker.ccbLimit >= picker.ccbTotal) return;
+        picker.ccbPage = np;
+        loadCcbCatalog();
+      }
+
+      var _ccbPollTimer = null;
+      function stopCcbPolling() { if (_ccbPollTimer) { clearInterval(_ccbPollTimer); _ccbPollTimer = null; } }
+      async function startCcbFullCatalog() {
+        try {
+          var r = await Api.ccbCatalogRefresh({});
+          if (r.ok === false) { pushToast("info", r.message || "无需手动刷新"); return; }
+          picker.catalogSyncProgress = true;
+          pushToast("ok", "已在后台按礼貌限速分批拉取建行全量目录（约 8,000 只），你可以边看边刷");
+          stopCcbPolling();
+          _ccbPollTimer = setInterval(async function () {
+            if (view.value !== "products" || picker.channel !== "ccb") { stopCcbPolling(); picker.catalogSyncProgress = false; return; }
+            try {
+              var st = await Api.ccbCatalogProgress();
+              if (st.running) {
+                picker.ccbState = Object.assign({}, picker.ccbState, st);
+              } else {
+                stopCcbPolling();
+                picker.catalogSyncProgress = false;
+                await loadCcbCatalog();
+                pushToast("ok", "建行目录本轮后台拉取完成，已缓存 " + (st.cached_count || 0) + " 只");
+              }
+            } catch (e) {}
+          }, 4000);
+        } catch (e) {
+          pushToast("error", "启动失败：" + (e.message || e));
+        }
+      }
+
+      async function lookupCcbByCode() {
+        var code = (picker.codeLookup || "").trim();
+        if (!code) { pushToast("info", "请先粘贴建行产品代码（17 位，如 JXFXZDCY30D070302）"); return; }
+        if (picker.lookupBusy) return;
+        picker.lookupBusy = true;
+        try {
+          var r = await Api.ccbLookupCode(code, "建设银行");
+          if (r.ok === false) { pushToast("info", r.reason || r.message || "未查到该产品代码"); return; }
+          var res = r.result || r.added || {};
+          pushToast("ok", r.message || ("已同步「" + (res.name || code) + "」，净值日期 " + (res.as_of || "")), {
+            actionLabel: "记一笔",
+            onAction: function () { return buyItem({ provider_key: res.provider_key || ("ccb:" + code), name: res.name || code, unit_kind: res.unit_kind || "nav", asset_type: "bank_wealth", channel_org: "建设银行" }); },
+          });
+          picker.codeLookup = "";
+          await loadCcbCatalog();
+          if (picker.poolLoaded) await loadBankPool();
+        } catch (e) {
+          pushToast("error", "按代码查建行失败：" + (e.message || e));
+        } finally {
+          picker.lookupBusy = false;
+        }
+      }
+
+      async function seedPoolNow() {
+        if (mode.value !== "live") return;
+        try {
+          var r = await Api.seedPublicBankPool();
+          pushToast("ok", (r && r.message) || "已在后台拉取精选银行池（不加入你的个人自选），约 1~2 分钟自动入库");
+          var tries = 0;
+          var tm = setInterval(async function () {
+            tries += 1;
+            await loadBankPool();
+            if (!((picker.poolSeedState || {}).running) || tries > 50) {
+              clearInterval(tm);
+              await loadBankPool();
+              pushToast("ok", "精选银行池已刷新，可点击任一产品对比或记账");
+            }
+          }, 5000);
+        } catch (e) { pushToast("error", e.message || String(e)); }
+      }
+
+      function isCompared(key) {
+        return compareList.value.some(function (x) { return x.key === key; });
+      }
+
+      function toggleCompare(raw) {
+        var key = cardKeyOf(raw);
+        if (!key || key === "ccb:undefined") return;
+        var idx = compareList.value.findIndex(function (x) { return x.key === key; });
+        if (idx >= 0) {
+          var removed = compareList.value[idx];
+          compareList.value.splice(idx, 1);
+          pushToast("info", "已移出对比：「" + (removed.name || removed.code || key) + "」", {
+            actionLabel: "撤销",
+            onAction: function () { if (!isCompared(key)) compareList.value.push(removed); },
+          });
+          return;
+        }
+        if (compareList.value.length >= 4) {
+          pushToast("info", "最多同时并排对比 4 只；点已选胶囊上的 × 即可替换");
+          return;
+        }
+        var m = raw.metrics || {};
+        compareList.value.push({
+          key: key,
+          name: raw.name || raw.title || raw.n || key,
+          code: raw.share_code || raw.product_code || raw.c || key.split(":").slice(1).join(":"),
+          unit_kind: raw.unit_kind || raw.k || (m.wanshou !== undefined && m.wanshou !== null ? "income" : "nav"),
+          asset_type: raw.asset_type || "bank_wealth",
+          channel_org: raw.channel_org || "",
+          manager: raw.manager_short || raw.m || raw.manager_org || "",
+          catalog_wanshou: raw.wanshou !== undefined ? raw.wanshou : null,
+          catalog_yield7d: raw.yield7d_pct !== undefined ? raw.yield7d_pct : null,
+          catalog_nav: raw.unit_nav !== undefined ? raw.unit_nav : null,
+          catalog_date: raw.nav_date || raw.d || "",
+          detail_url: raw.detail_url || "",
+        });
+      }
+
+      function removeCompareKey(key) {
+        compareList.value = compareList.value.filter(function (x) { return x.key !== key; });
+      }
+
+      async function openCompareModal() {
+        if (!compareList.value.length) return;
+        modal.type = "compare"; modal.error = ""; modal.busy = false;
+        compareModal.loading = true; compareModal.items = [];
+        try {
+          var r = await Api.compareInstruments(compareList.value.map(function (x) { return x.key; }));
+          var found = {};
+          (r.items || []).forEach(function (it) { found[it.provider_key || it.id] = it; });
+          var ordered = [];
+          compareList.value.forEach(function (meta) {
+            var f = found[meta.key];
+            if (f) {
+              ordered.push(Object.assign({ asset_type: "bank_wealth", detail_url: meta.detail_url || f.detail_url || "" }, f, { name: f.name || meta.name }));
+            } else {
+              // 目录行尚未拉取完整历史序列时，仍把官方目录最新万份收益/净值并列展示并标注来源
+              ordered.push({
+                provider_key: meta.key, name: meta.name, share_code: meta.code, asset_type: "bank_wealth",
+                unit_kind: meta.unit_kind, manager_org: meta.manager, channel_org: meta.channel_org, risk_level: "",
+                catalog_only: true, income_disclosed: meta.unit_kind !== "income" || meta.catalog_wanshou !== null,
+                metrics: {
+                  as_of: meta.catalog_date || null, wanshou: meta.catalog_wanshou, yield7d_pct: meta.catalog_yield7d,
+                  unit_nav: meta.catalog_nav,
+                },
+                detail_url: meta.detail_url || (meta.key.indexOf("ccb:") === 0 ? "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=" + encodeURIComponent(meta.code) : ""),
+                extra_metrics: {},
+              });
+            }
+          });
+          compareModal.items = ordered;
+        } catch (e) {
+          pushToast("error", "加载对比数据失败：" + (e.message || e));
+        } finally {
+          compareModal.loading = false;
+        }
+      }
+
+      async function buyItem(item) {
+        var found = instruments.value.find(function (i) { return i.provider_key === item.provider_key || String(i.id) === String(item.db_id || item.ref); });
+        closeModal(true);
+        if (!found && mode.value === "live" && item.provider_key) {
+          try {
+            pushToast("info", "正在把「" + (item.name || item.provider_key) + "」同步入库并打开记账…");
+            var code = item.share_code || String(item.provider_key).split(":").slice(1).join(":");
+            await Api.quickAdd(code, item.channel_org || "", item.provider_key);
+            instruments.value = await Api.listInstruments();
+            found = instruments.value.find(function (i) { return i.provider_key === item.provider_key; });
+          } catch (e) {}
+        }
+        openTxModalFor(found || {
+          provider_key: item.provider_key, asset_type: item.asset_type || "bank_wealth",
+          name: item.name || item.provider_key, unit_kind: item.unit_kind || "nav",
+          share_code: item.share_code || item.code || "", channel_org: item.channel_org || "建设银行", confirm_t: 1,
+        });
+      }
+
+      async function addPoolCardWatch(card) {
+        try {
+          var pk = cardKeyOf(card);
+          var code = card.share_code || card.code || pk.split(":").slice(1).join(":");
+          var r = await Api.quickAdd(code, card.channel_org || "", pk, card.unit_kind);
+          if (r.ok === false) { pushToast("info", r.reason || r.message || "暂未加入"); return; }
+          pushToast("ok", r.message || "已加入自选", { actionLabel: "记一笔", onAction: function () { return buyItem(card); } });
+          await loadAll(true);
+          await loadBankPool();
+        } catch (e) { pushToast("error", "加入自选失败：" + (e.message || e)); }
+      }
+
+      async function syncPoolCard(card) {
+        var pk = cardKeyOf(card);
+        if (picker.syncingKey) return;
+        if (mode.value !== "live") {
+          pushToast("info", "静态门户的公开净值随每日快照更新；可点「+自选」后在本地记持仓");
+          return;
+        }
+        picker.syncingKey = pk;
+        try {
+          await Api.refreshInstrument(card.db_id || pk);
+          await loadBankPool();
+          pushToast("ok", "「" + card.name + "」已同步最新披露数据");
+        } catch (e) { pushToast("error", "同步失败：" + (e.message || e)); } finally { picker.syncingKey = ""; }
+      }
+
+      async function syncCcbRowAndCompare(row) {
+        var key = "ccb:" + row.product_code;
+        if (!isCompared(row)) toggleCompare(Object.assign({}, row, { provider_key: key, share_code: row.product_code }));
+        if (mode.value !== "live") { openCompareModal(); return; }
+        try {
+          pushToast("info", "正在拉取「" + (row.name || row.product_code) + "」完整历史曲线，用于精确对比…");
+          await Api.syncBank("ccb", row.product_code, 1, "建设银行");
+          await loadBankPool();
+          openCompareModal();
+        } catch (e) {
+          pushToast("error", "拉取曲线失败（将按目录当前值对比）：" + (e.message || e));
+          openCompareModal();
+        }
+      }
+
+      function openDetailSafe(card) {
+        var k = cardKeyOf(card);
+        var found = instruments.value.find(function (i) { return i.provider_key === k; });
+        if (found) { openDetail(found); return; }
+        if (mode.value === "live") {
+          syncPoolCard(card).then(function () { openDetailByProviderKey(k); });
+        } else {
+          openDetailByProviderKey(k);
+        }
+      }
+
+      async function openDetailByProviderKey(pk) {
+        try {
+          instruments.value = await Api.listInstruments();
+          var found = instruments.value.find(function (i) { return i.provider_key === pk; });
+          if (found) openDetail(found);
+          else pushToast("info", "该产品尚未拉取完整净值序列到当前库，可点「同步」或「补净值」后查看曲线。");
+        } catch (e) { pushToast("error", e.message || String(e)); }
+      }
+
+      watch(view, function (v) {
+        if (v === "products") {
+          if (!picker.poolLoaded) loadBankPool();
+          if (picker.channel === "ccb" && !picker.ccbCatalogLoaded) loadCcbCatalog();
+        }
+      });
+      onBeforeUnmount(function () { stopCcbPolling(); });
+
       return Object.assign(extraApi, {
+        yieldState, ysSummary, refreshForYield,
+        picker, CHANNELS, filteredPoolCards, loadBankPool, selectPickerChannel, loadCcbCatalog,
+        ccbChangePage, startCcbFullCatalog, lookupCcbByCode, seedPoolNow,
+        compareList, compareModal, isCompared, toggleCompare, removeCompareKey, openCompareModal,
+        buyItem, addPoolCardWatch, syncPoolCard, syncCcbRowAndCompare, openDetailSafe, cardKeyOf,
         ICONS, icon, ready, bootError, mode, view, navItems, viewTitles, theme, colorScheme, hideAmounts,
         toggleTheme, toggleColorScheme, toggleHideAmounts, go, toasts, dismissToast, runToastAction,
         ov, instruments, rules, alerts, signalsData, repoRates, logs, settings, overviewLoading, syncing, lastRefreshAt, overviewError,
@@ -1754,6 +2127,47 @@
                     </div>
                     <div class="kpi-foot">在管持仓 {{ ov.totals.holding_count || 0 }} 项 · 待确认流水 {{ ov.pending_count || 0 }} 笔</div>
                   </div>
+                </div>
+
+                <!-- 昨日收益自动计算看板 -->
+                <div v-if="ysSummary" class="yield-board" style="margin-top:16px;padding:14px 16px;border-radius:14px;border:1px solid rgba(44,75,117,.12);background:rgba(44,75,117,.035)">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+                    <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+                      <div>
+                        <div class="kpi-label">昨日净值已更新部分的收益（基准日 {{ ysSummary.expected_date }}）</div>
+                        <div class="kpi-value" style="font-size:28px" :class="trendClass(ysSummary.yesterday_settled_gain)">
+                          <AnimNumber :value="ysSummary.yesterday_settled_gain || 0" :isMoney="true" prefix="¥" signed />
+                        </div>
+                      </div>
+                      <div style="border-left:1px solid rgba(127,127,127,.16);padding-left:18px">
+                        <div class="small muted">全部持仓最近一期收益合计</div>
+                        <div class="num" style="font-size:18px;font-weight:700;margin:4px 0" :class="trendClass(ysSummary.latest_gain_total)">{{ moneySigned(ysSummary.latest_gain_total) }}</div>
+                        <div class="tag-row" style="margin-top:4px">
+                          <span class="badge badge-ok">已更新 {{ ysSummary.updated_count }}/{{ ysSummary.total_count }} 只</span>
+                          <span v-if="ysSummary.stale_count" class="badge badge-warn">待披露/更早净值 {{ ysSummary.stale_count }} 只</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="inline-actions">
+                      <button v-if="ysSummary.items && ysSummary.items.length" class="btn btn-sm btn-ghost" @click="yieldState.showDetail = !yieldState.showDetail">{{ yieldState.showDetail ? '收起明细' : '逐只看明细' }}</button>
+                      <button class="btn btn-sm btn-primary" :disabled="yieldState.refreshing" @click="refreshForYield">{{ yieldState.refreshing ? '正在同步净值…' : '立即同步并计算昨日收益' }}</button>
+                    </div>
+                  </div>
+                  <transition name="fade">
+                    <div v-if="yieldState.showDetail && ysSummary.items.length" class="yield-detail-list" style="margin-top:12px;border-top:1px dashed rgba(127,127,127,.18);padding-top:10px">
+                      <div v-for="it in ysSummary.items" :key="it.key" class="yield-detail-row" style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;gap:10px;border-bottom:1px solid rgba(127,127,127,.06)">
+                        <div style="min-width:0">
+                          <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ it.name }}</div>
+                          <div class="small muted">净值归属日 {{ it.val_date }}<span v-if="it.unit_kind === 'income'"> · 按官方万份收益估算</span><span v-else> · 按最新净值差计算</span></div>
+                        </div>
+                        <div style="text-align:right;flex-shrink:0">
+                          <div class="num" style="font-weight:700" :class="trendClass(it.latest_gain)">{{ moneySigned(it.latest_gain) }}</div>
+                          <span class="small" :class="it.is_updated_to_yesterday ? '' : 'badge-warn'" :style="it.is_updated_to_yesterday ? { color: '#1D8A63' } : { color: '#C8821A' }">{{ it.is_updated_to_yesterday ? '已覆盖昨日' : '净值未出到昨日' }}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </transition>
+                  <div class="small muted" style="margin-top:8px;font-size:11px;line-height:1.5">{{ ysSummary.estimate_note }}；你本地账本余额仍严格按你录入的流水与快照对账，绝不偷偷改账。</div>
                 </div>
 
                 <div v-if="!ov.positions || !ov.positions.length" class="empty-state" style="margin-top:18px;padding:26px 16px;border-radius:12px;border:1px dashed rgba(120,130,150,.25)">
@@ -2107,6 +2521,170 @@
                   </div>
                   <div v-if="addState.manualError" class="field-error" style="color:#C8372D;margin:8px 0">{{ addState.manualError }}</div>
                   <button class="btn btn-primary" :disabled="modal.busy" @click="manualAddProduct">确认建档并加入自选</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ==================== 银行换品对比台（建行/工行/招行/中银） ==================== -->
+            <div class="card bank-picker-card" style="margin-bottom:16px">
+              <div class="card-head picker-head">
+                <div>
+                  <div class="card-title">银行在售换品对比台</div>
+                  <div class="card-sub">把各家近期万份收益、七日年化与净值放到同一张桌上比；勾选 2~4 只并排看差异，看中哪只一键记一笔</div>
+                </div>
+                <div class="inline-actions">
+                  <button v-if="picker.channel !== 'ccb' && mode === 'live'" class="btn btn-sm btn-secondary" @click="seedPoolNow">拉取精选银行池到库</button>
+                  <button v-if="picker.channel !== 'ccb'" class="btn btn-sm btn-ghost" :disabled="picker.poolLoading" @click="loadBankPool">{{ picker.poolLoading ? '加载中…' : '刷新展示' }}</button>
+                </div>
+              </div>
+              <div class="card-body">
+                <div class="seg picker-seg" role="tablist">
+                  <button v-for="c in CHANNELS" :key="c.k" class="seg-btn" :class="{ active: picker.channel === c.k }" @click="selectPickerChannel(c.k)">{{ c.t }}</button>
+                </div>
+
+                <!-- 建设银行在售目录面板 -->
+                <div v-if="picker.channel === 'ccb'" style="margin-top:14px">
+                  <div class="banner-note info" style="margin-bottom:12px">
+                    <div style="width:100%">
+                      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                        <div>
+                          当前精选池已加载 <strong>{{ picker.ccbState.cached_count || picker.ccbItems.length }}</strong> 只
+                          <span v-if="picker.ccbState.total_reported">（建行官网披露目录共约 <strong>{{ picker.ccbState.total_reported }}</strong> 只，含建信理财及建行代销的各家产品）</span>
+                        </div>
+                        <button v-if="mode === 'live'" class="btn btn-sm btn-secondary" :disabled="(picker.ccbState || {}).running" @click="startCcbFullCatalog">
+                          {{ (picker.ccbState || {}).running ? '后台分批拉取中…' : '后台分批补全全量目录' }}
+                        </button>
+                      </div>
+                      <div v-if="(picker.ccbState || {}).running" class="small" style="margin-top:6px">
+                        正在按礼貌限速从第 {{ picker.ccbState.start_page }} 页抓到第 {{ picker.ccbState.next_page }} 页（目标 {{ picker.ccbState.target_end_page }} 页），可边抓边看，不影响其他操作。
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="ccb-filter-bar" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+                    <input class="input" v-model="picker.ccbQ" placeholder="按产品名称、代码或机构筛选（输入即筛）" style="flex:1;min-width:200px" />
+                    <select class="input" v-model="picker.ccbManager" style="width:auto;min-width:130px">
+                      <option value="">全部管理机构</option>
+                      <option v-for="m in (picker.ccbState.managers || [])" :key="m.manager" :value="m.manager">{{ m.manager }}（{{ m.count }}）</option>
+                    </select>
+                    <label class="check-row" style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                      <input type="checkbox" v-model="picker.ccbOnlyIncome" />只看万份收益型
+                    </label>
+                    <select class="input" v-model="picker.ccbSort" style="width:auto">
+                      <option value="date">按净值日期</option>
+                      <option value="wanshou">按万份收益高→低</option>
+                      <option value="yield7d">按七日年化高→低</option>
+                    </select>
+                  </div>
+
+                  <div class="ccb-code-lookup" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(127,127,127,.04);margin-bottom:12px">
+                    <span class="small muted">知道 17 位产品代码？</span>
+                    <input class="input mono" v-model="picker.codeLookup" placeholder="如 JXFXZDCY30D070302" style="flex:1;min-width:190px;max-width:320px" @keyup.enter="lookupCcbByCode" />
+                    <button class="btn btn-sm btn-primary" :disabled="picker.lookupBusy" @click="lookupCcbByCode">{{ picker.lookupBusy ? '查询同步中…' : '按代码秒查并同步曲线' }}</button>
+                    <span class="small muted">（建行 App 产品详情页可查看该代码）</span>
+                  </div>
+
+                  <div v-if="picker.ccbLoading" class="loading-line" style="position:relative;margin-bottom:8px"></div>
+                  <div v-if="picker.ccbItems.length" class="table-wrap">
+                    <table class="data-table ccb-pool-table">
+                      <thead>
+                        <tr>
+                          <th>产品 / 管理机构</th>
+                          <th class="num-cell">万份收益</th>
+                          <th class="num-cell">七日年化</th>
+                          <th class="num-cell">单位净值</th>
+                          <th>净值日期</th>
+                          <th style="text-align:right">对比 / 操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="row in picker.ccbItems" :key="row.product_code" :class="{ 'row-selected': isCompared('ccb:' + row.product_code) }">
+                          <td style="max-width:360px">
+                            <div style="font-weight:600">{{ row.name }}</div>
+                            <div class="small muted">
+                              <span class="badge" :class="row.unit_kind === 'income' ? 'badge-blue' : 'badge-neutral'" style="margin-right:4px">{{ row.unit_kind === 'income' ? '万份收益' : '净值型' }}</span>
+                              {{ row.manager_short }} · <span class="mono">{{ row.product_code }}</span>
+                            </div>
+                          </td>
+                          <td class="num-cell num">
+                            <span v-if="row.unit_kind === 'income' && row.wanshou !== null && row.wanshou !== undefined">{{ fmtNum(row.wanshou, 4) }}</span>
+                            <span v-else class="muted">—</span>
+                          </td>
+                          <td class="num-cell num" :class="trendClass(row.yield7d_pct)">{{ row.yield7d_pct !== null && row.yield7d_pct !== undefined ? fmtNum(row.yield7d_pct, 2) + '%' : '—' }}</td>
+                          <td class="num-cell num">{{ row.unit_nav !== null && row.unit_nav !== undefined ? fmtNum(row.unit_nav, 4) : '—' }}</td>
+                          <td class="small mono">{{ row.nav_date || '—' }}</td>
+                          <td style="text-align:right" @click.stop>
+                            <div class="inline-actions" style="justify-content:flex-end">
+                              <button class="btn btn-sm" :class="isCompared('ccb:' + row.product_code) ? 'btn-primary' : 'btn-ghost'" @click="toggleCompare(Object.assign({}, row, { provider_key: 'ccb:' + row.product_code }))">{{ isCompared('ccb:' + row.product_code) ? '✓ 已选' : '+ 对比' }}</button>
+                              <button v-if="mode === 'live'" class="btn btn-sm btn-ghost" :disabled="!!picker.syncingKey" @click="syncCcbRowAndCompare(row)">拉曲线对比</button>
+                              <button class="btn btn-sm btn-secondary" @click="addPoolCardWatch({ provider_key: 'ccb:' + row.product_code, share_code: row.product_code, name: row.name, unit_kind: row.unit_kind, channel_org: '建设银行' })">+ 自选</button>
+                            </div>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div v-else class="empty-state muted small" style="text-align:center;padding:24px">没有符合当前筛选条件的建行目录产品；可放宽筛选或点上方“后台分批补全全量目录”。</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px">
+                    <span class="small muted">共 {{ picker.ccbTotal }} 条匹配 · 第 {{ picker.ccbPage }} 页</span>
+                    <div class="inline-actions">
+                      <button class="btn btn-sm btn-ghost" :disabled="picker.ccbPage <= 1 || picker.ccbLoading" @click="ccbChangePage(-1)">上一页</button>
+                      <button class="btn btn-sm btn-ghost" :disabled="picker.ccbPage * picker.ccbLimit >= picker.ccbTotal || picker.ccbLoading" @click="ccbChangePage(1)">下一页</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 非建行渠道：精选池卡片网格（工行/招行/中银/全部） -->
+                <div v-else style="margin-top:14px">
+                  <div class="inline-actions" style="margin-bottom:12px;justify-content:space-between">
+                    <input class="input" v-model="picker.poolQ" placeholder="筛选当前池内产品名、份额代码或管理人" style="max-width:300px" />
+                    <span class="small muted">当前展示 {{ filteredPoolCards.length }} 只公开产品 · 仅客观指标不排名荐基</span>
+                  </div>
+                  <div v-if="filteredPoolCards.length" class="bank-card-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px">
+                    <div v-for="card in filteredPoolCards" :key="cardKeyOf(card)" class="bank-mini-card" :class="{ 'is-picked': isCompared(cardKeyOf(card)) }" style="border:1px solid rgba(127,127,127,.14);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                        <div style="min-width:0">
+                          <div style="font-weight:700;font-size:14px;line-height:1.4">{{ card.name }}</div>
+                          <div class="small muted" style="margin-top:3px">{{ card.manager_org || card.channel_org || '' }} · <span class="mono">{{ card.share_code }}</span></div>
+                        </div>
+                        <span class="badge" :class="card.unit_kind === 'income' ? 'badge-blue' : 'badge-neutral'">{{ card.unit_kind === 'income' ? '万份收益' : '净值' }}</span>
+                      </div>
+                      <div v-if="card.fallback_from_previous" class="small" style="color:#C8821A">本次抓取未成功，沿用上次公开快照</div>
+                      <div v-if="card.income_disclosed === false" class="small" style="color:#C8821A">官网万份收益暂未披露（--），按 1.0 净值锚定，未报假挂0</div>
+                      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:8px 0;border-top:1px solid rgba(127,127,127,.08);border-bottom:1px solid rgba(127,127,127,.08)">
+                        <div v-if="card.unit_kind === 'income'">
+                          <div class="small muted">万份收益</div>
+                          <div class="num" style="font-weight:700;font-size:16px">{{ card.metrics.wanshou !== null && card.metrics.wanshou !== undefined ? fmtNum(card.metrics.wanshou, 4) : '--' }}</div>
+                        </div>
+                        <div v-else>
+                          <div class="small muted">单位净值</div>
+                          <div class="num" style="font-weight:700;font-size:16px">{{ card.metrics.unit_nav !== null && card.metrics.unit_nav !== undefined ? fmtNum(card.metrics.unit_nav, 4) : '--' }}</div>
+                        </div>
+                        <div>
+                          <div class="small muted">7日年化参考</div>
+                          <div class="num" style="font-weight:700;font-size:15px" :class="trendClass(card.metrics.yield7d_pct !== null && card.metrics.yield7d_pct !== undefined ? card.metrics.yield7d_pct : card.metrics.ann_7d_simple_pct)">{{ pctTxt(card.metrics.yield7d_pct !== null && card.metrics.yield7d_pct !== undefined ? card.metrics.yield7d_pct : card.metrics.ann_7d_simple_pct) }}</div>
+                        </div>
+                        <div>
+                          <div class="small muted">{{ card.unit_kind === 'income' ? '月挂0天数' : '近60日回撤' }}</div>
+                          <div class="num" style="font-weight:600;font-size:14px">{{ card.unit_kind === 'income' ? (card.metrics.zero_days_month !== undefined ? card.metrics.zero_days_month + '天' : '--') : pctTxt(card.metrics.drawdown_60d_pct) }}</div>
+                        </div>
+                      </div>
+                      <div class="small muted" style="display:flex;justify-content:space-between;align-items:center">
+                        <span>归属日 <strong class="mono">{{ card.metrics.as_of || '待同步' }}</strong></span>
+                        <span v-if="card.risk_level">{{ card.risk_level }}<span v-if="card.term_text"> · {{ card.term_text }}</span></span>
+                      </div>
+                      <div class="inline-actions" style="justify-content:space-between;margin-top:auto">
+                        <div class="inline-actions">
+                          <button class="btn btn-sm" :class="isCompared(cardKeyOf(card)) ? 'btn-primary' : 'btn-ghost'" @click="toggleCompare(card)">{{ isCompared(cardKeyOf(card)) ? '✓ 已加入' : '+ 对比' }}</button>
+                          <button class="btn btn-sm btn-ghost" :disabled="picker.syncingKey === cardKeyOf(card)" @click="syncPoolCard(card)">{{ picker.syncingKey === cardKeyOf(card) ? '同步中' : (mode === 'live' ? '刷新' : '详情') }}</button>
+                        </div>
+                        <button class="btn btn-sm btn-primary" @click="buyItem(card)">记一笔</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-else class="empty-state muted small" style="text-align:center;padding:24px">
+                    {{ picker.poolLoading ? '正在加载银行精选池…' : (mode === 'live' ? '本地库暂未拉取精选银行池，点右上角「拉取精选银行池到库」或上方搜索框直接搜产品代码。' : '公开快照暂未包含该渠道产品，可刷新快照或查看其他渠道。') }}
+                  </div>
                 </div>
               </div>
             </div>
@@ -2741,6 +3319,25 @@
     </div>
 
     <!-- ==================== 弹窗层 ==================== -->
+    <!-- 底部浮动对比托盘：选中时出现，清空即消失，再按取消键可撤回 -->
+    <transition name="fade">
+      <div v-if="compareList.length && modal.type !== 'compare'" class="compare-tray">
+        <div class="compare-tray-inner">
+          <div class="compare-tray-chips">
+            <span class="compare-tray-label">对比 ({{ compareList.length }}/4)</span>
+            <span v-for="c in compareList" :key="c.key" class="compare-chip" :title="c.name">
+              {{ c.name.length > 12 ? c.name.slice(0, 12) + '…' : c.name }}
+              <button type="button" aria-label="移出对比" @click="removeCompareKey(c.key)">×</button>
+            </span>
+          </div>
+          <div class="inline-actions">
+            <button class="btn btn-sm btn-ghost" @click="compareList = []">清空</button>
+            <button class="btn btn-sm btn-primary" :disabled="compareList.length < 1" @click="openCompareModal">并排对比 ({{ compareList.length }})</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
     <transition name="modal">
       <div v-if="modal.type" class="modal-mask" @mousedown.self="closeModal">
         <!-- 1. 记一笔 -->
@@ -3022,6 +3619,114 @@
           <div class="modal-foot card-foot" style="padding:12px 18px;display:flex;justify-content:flex-end;gap:8px">
             <button class="btn btn-ghost" :disabled="modal.busy" @click="closeModal" autofocus>先不操作</button>
             <button class="btn btn-danger" :disabled="modal.busy" @click="runDanger">{{ modal.busy ? '处理中…' : dangerForm.confirmText }}</button>
+          </div>
+        </div>
+
+        <!-- 换品对比矩阵弹窗 -->
+        <div v-else-if="modal.type === 'compare'" class="modal-card compare-modal-card" style="max-width:1080px;width:min(1080px,96vw)">
+          <div class="modal-head card-head">
+            <div>
+              <div class="card-title">并排对比（{{ compareModal.items.length }} 只）</div>
+              <div class="card-sub">只看客观披露指标，不做收益冠军推荐；份额代码和费率差异请以银行 App 为准</div>
+            </div>
+            <button class="icon-btn" aria-label="关闭对比" @click="closeModal"><span v-html="ICONS.close"></span></button>
+          </div>
+          <div class="modal-body card-body">
+            <div v-if="compareModal.loading" class="small muted" style="padding:20px 0">正在汇总各产品最新指标与序列…</div>
+            <div v-else class="table-wrap compare-table-wrap">
+              <table class="data-table compare-matrix">
+                <thead>
+                  <tr>
+                    <th style="min-width:140px">对比项</th>
+                    <th v-for="it in compareModal.items" :key="it.provider_key" style="min-width:200px">
+                      <div style="font-weight:700;font-size:13px;color:var(--text, inherit);white-space:normal;line-height:1.4">{{ it.name }}</div>
+                      <div class="small muted mono" style="font-weight:400">{{ it.share_code || '' }}</div>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="muted">管理机构 / 口径</td>
+                    <td v-for="it in compareModal.items" :key="'m' + it.provider_key">
+                      <div class="small">{{ it.manager_org || it.channel_org || '--' }}</div>
+                      <span class="badge" :class="it.unit_kind === 'income' ? 'badge-blue' : 'badge-neutral'" style="margin-top:4px">{{ it.unit_kind === 'income' ? '万份收益口径' : '单位净值口径' }}</span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">最新万份收益</td>
+                    <td v-for="it in compareModal.items" :key="'w' + it.provider_key" class="num" style="font-weight:700;font-size:16px">
+                      <span v-if="it.unit_kind === 'income' && it.metrics.wanshou !== null && it.metrics.wanshou !== undefined">{{ fmtNum(it.metrics.wanshou, 4) }}</span>
+                      <span v-else class="muted" style="font-weight:400">—</span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">七日年化 / 近7日参考</td>
+                    <td v-for="it in compareModal.items" :key="'y' + it.provider_key" class="num" style="font-weight:700" :class="trendClass(it.metrics.yield7d_pct !== null && it.metrics.yield7d_pct !== undefined ? it.metrics.yield7d_pct : it.metrics.ann_7d_simple_pct)">
+                      {{ pctTxt(it.metrics.yield7d_pct !== null && it.metrics.yield7d_pct !== undefined ? it.metrics.yield7d_pct : it.metrics.ann_7d_simple_pct) }}
+                      <div v-if="it.metrics.calc_yield7d_compound_pct !== undefined && it.metrics.calc_yield7d_compound_pct !== null" class="small muted" style="font-weight:400">近7日复利测算 {{ fmtNum(it.metrics.calc_yield7d_compound_pct, 4) }}%</div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">单位净值</td>
+                    <td v-for="it in compareModal.items" :key="'u' + it.provider_key" class="num">{{ it.unit_kind !== 'income' && it.metrics.unit_nav ? fmtNum(it.metrics.unit_nav, 4) : '—' }}</td>
+                  </tr>
+                  <tr>
+                    <td class="muted">近 7 日平均万份收益</td>
+                    <td v-for="it in compareModal.items" :key="'a7' + it.provider_key" class="num">{{ it.metrics.avg7_wanshou !== undefined && it.metrics.avg7_wanshou !== null ? fmtNum(it.metrics.avg7_wanshou, 4) : '—' }}</td>
+                  </tr>
+                  <tr>
+                    <td class="muted">月内挂 0 / 60日回撤</td>
+                    <td v-for="it in compareModal.items" :key="'z' + it.provider_key" class="small">
+                      <template v-if="it.unit_kind === 'income'">
+                        <span>本月挂0 {{ it.metrics.zero_days_month !== undefined ? it.metrics.zero_days_month + ' 天' : '--' }}</span>
+                        <div v-if="it.income_disclosed === false" class="small" style="color:#C8821A">（官网未披露，未按挂0计）</div>
+                      </template>
+                      <template v-else>{{ pctTxt(it.metrics.drawdown_60d_pct) }} <span class="muted">(近60日)</span></template>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">近 7 日 / 近 30 日净值变动</td>
+                    <td v-for="it in compareModal.items" :key="'c' + it.provider_key" class="small num">
+                      {{ it.metrics.chg_7d_pct !== undefined && it.metrics.chg_7d_pct !== null ? fmtPct(it.metrics.chg_7d_pct) : '--' }} /
+                      {{ it.metrics.ann_30d_simple_pct !== undefined && it.metrics.ann_30d_simple_pct !== null ? fmtNum(it.metrics.ann_30d_simple_pct, 2) + '%' : '--' }}
+                      <div class="small muted" style="font-size:11px">左：7日涨跌% · 右：30日年化参考</div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">近 1 月 / 近 1 年披露参考</td>
+                    <td v-for="it in compareModal.items" :key="'ex' + it.provider_key" class="small">
+                      {{ (it.extra_metrics && it.extra_metrics.zprf1mn) || '—' }} / {{ (it.extra_metrics && it.extra_metrics.zprf1ye) || '—' }}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">风险等级 / 期限</td>
+                    <td v-for="it in compareModal.items" :key="'r' + it.provider_key" class="small">{{ it.risk_level || '以说明书为准' }}<span v-if="it.term_text"> · {{ it.term_text }}</span></td>
+                  </tr>
+                  <tr>
+                    <td class="muted">净值归属日</td>
+                    <td v-for="it in compareModal.items" :key="'d' + it.provider_key" class="small">
+                      <span class="badge" :class="it.metrics.stale_days !== null && it.metrics.stale_days !== undefined && it.metrics.stale_days > 4 ? 'badge-warn' : 'badge-ok'">{{ it.metrics.as_of || '--' }}</span>
+                      <div v-if="it.catalog_only" class="small muted" style="margin-top:4px">当前为目录时点值；实时模式可点“拉曲线对比”补齐走势序列</div>
+                      <div v-else-if="it.fallback_from_previous" class="small" style="color:#C8821A;margin-top:4px">沿用上次公开快照</div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="muted">操作</td>
+                    <td v-for="it in compareModal.items" :key="'op' + it.provider_key">
+                      <div class="inline-actions">
+                        <button class="btn btn-sm btn-primary" @click="buyItem(it)">记一笔买入</button>
+                        <a v-if="it.detail_url" :href="it.detail_url" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost" style="text-decoration:none">官网核实</a>
+                        <button class="btn btn-sm btn-ghost" @click="removeCompareKey(it.provider_key); openCompareModal()">移出</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="modal-foot card-foot" style="padding:12px 18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <span class="small muted">提示：同名产品 A/B/C 份额费率不同；封闭或最低持有期产品请确认用钱期限匹配。</span>
+            <button class="btn btn-sm btn-secondary" @click="closeModal">看完返回</button>
           </div>
         </div>
       </div>

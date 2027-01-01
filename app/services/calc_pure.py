@@ -196,12 +196,15 @@ def _daily_timeline_for_group(inst: dict, t_list: list[dict], b_list: list[dict]
     if balance_based and manual_by_day.get(pre_cur) is not None:
         bal = float(manual_by_day[pre_cur]["balance"])
 
+    income_map = inst.get("income_map") or {}
+    is_income_uk = (inst.get("unit_kind") or "") == "income"
     records = []
     prev_mv = 0.0
     cur = timeline_start
     while cur <= anchor:
         day_txs = tx_by_day.get(cur, [])
         if balance_based:
+            bal_before_tx = bal
             day_tx_bal_delta = 0.0
             day_tx_principal_cf = 0.0
             for t in day_txs:
@@ -239,6 +242,41 @@ def _daily_timeline_for_group(inst: dict, t_list: list[dict], b_list: list[dict]
         prev_mv = mv
         cur += timedelta(days=1)
     return records
+
+
+def _yesterday_summary(positions: list[dict], pos_daily_info: dict, anchor: date) -> dict:
+    """最近一期已披露收益汇总：按昨日日期为基准区分“已披露至昨日”与“仍待披露”持仓。"""
+    expected_iso = (anchor - timedelta(days=1)).isoformat()
+    items = []
+    for p in positions:
+        if p.get("currency", "CNY") != "CNY" or float(p.get("market_value") or 0.0) <= 0.01:
+            continue
+        info = pos_daily_info.get(p["key"], {})
+        vd = info.get("val_date")
+        if not vd:
+            continue
+        g = float(info.get("gain") or 0.0)
+        up = vd >= expected_iso
+        items.append({
+            "key": p["key"], "instrument_id": p["instrument_id"], "name": p["name"],
+            "unit_kind": p.get("unit_kind"), "account_name": p.get("account_name"),
+            "val_date": vd, "prev_val_date": info.get("prev_val_date"),
+            "latest_gain": round(g, 2), "is_updated_to_yesterday": bool(up),
+            "market_value": round(float(p.get("market_value") or 0.0), 2),
+        })
+    items.sort(key=lambda x: (x["val_date"], x["name"]), reverse=True)
+    settled = sum(x["latest_gain"] for x in items if x["is_updated_to_yesterday"])
+    total_latest = sum(x["latest_gain"] for x in items)
+    up_cnt = sum(1 for x in items if x["is_updated_to_yesterday"])
+    return {
+        "expected_date": expected_iso,
+        "yesterday_settled_gain": round(settled, 2),
+        "latest_gain_total": round(total_latest, 2),
+        "updated_count": up_cnt,
+        "stale_count": len(items) - up_cnt,
+        "total_count": len(items),
+        "items": items,
+    }
 
 
 def compute_portfolio(data: dict) -> dict:
@@ -281,6 +319,7 @@ def compute_portfolio(data: dict) -> dict:
             groups.setdefault((iid, aid), [])
 
     positions: list[dict] = []
+    pos_daily_info: dict[str, dict] = {}
     for (iid, aid), raw_txs in sorted(groups.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
         inst = instruments[iid]
         currency = inst.get("currency") or "CNY"
@@ -400,6 +439,30 @@ def compute_portfolio(data: dict) -> dict:
         in_transit = sum(float(t.get("amount") or t.get("net_amount") or 0.0) for t in pending_txs)
 
         acc_name = next((a.get("name") for a in data.get("accounts", []) if int(a["id"]) == aid), "未指定账户")
+        # 最近一期真实估值数据日期与当日收益（用于昨日收益看板）
+        if unit_kind == "income" and (inst.get("income_map") or {}):
+            vd_list = sorted(dparse(k) for k, v in (inst.get("income_map") or {}).items() if v.get("wanshou") is not None and dparse(k) <= anchor)
+        else:
+            vd_list = sorted(dparse(k) for k, v in (inst.get("price_map") or {}).items() if v is not None and dparse(k) <= anchor)
+        val_dt = vd_list[-1] if vd_list else None
+        prev_val_dt = vd_list[-2] if len(vd_list) >= 2 else None
+        vd_iso = val_dt.isoformat() if val_dt else price_date_str
+        is_est_income = False
+        if unit_kind == "income" and val_dt is not None:
+            entry = (inst.get("income_map") or {}).get(val_dt.isoformat()) or {}
+            wv = entry.get("wanshou")
+            # T+1 起息口径：以确认日早于估值日的净申购本金（申购金额-赎回金额，不低于 0）为计息基数估算当日万份收益贡献
+            base_prin = sum(balance_tx_amt(t) for t in t_list if t["side"] == "BUY" and dparse(t["confirm_date"]) < val_dt) - \
+                sum(balance_tx_amt(t) for t in t_list if t["side"] == "SELL" and dparse(t["confirm_date"]) < val_dt)
+            base_prin = max(0.0, base_prin)
+            if wv is not None and base_prin > 0:
+                gain_on_vd = round(base_prin * float(wv) / 10000.0, 6)
+                is_est_income = True
+            else:
+                gain_on_vd = 0.0
+        else:
+            gain_on_vd = float(by_date[val_dt]["gain"]) if (val_dt is not None and val_dt in by_date) else 0.0
+        pos_daily_info[f"{iid}:{aid}"] = {"val_date": vd_iso, "prev_val_date": prev_val_dt.isoformat() if prev_val_dt else None, "gain": gain_on_vd, "is_est": is_est_income}
         positions.append({
             "key": f"{iid}:{aid}", "instrument_id": iid, "account_id": aid,
             "account_name": acc_name if aid else "未指定账户",
@@ -420,6 +483,7 @@ def compute_portfolio(data: dict) -> dict:
             "dietz_pct": dietz_pct, "xirr_pct": xirr_pct,
             "reconcile_diff": round(reconcile_diff, 6), "series": clean_series,
             "has_oversell_anomaly": has_oversell,
+            "latest_gain": round(gain_on_vd, 2), "latest_gain_date": vd_iso,
         })
 
     # CNY 汇总口径：非 CNY 持仓单列，不与人民币按 1:1 直接相加
@@ -541,6 +605,8 @@ def compute_portfolio(data: dict) -> dict:
         "series": combo_series,
         "by_asset_type": sorted(by_asset_type.values(), key=lambda x: -x["market_value"]),
         "by_channel": sorted(by_channel.values(), key=lambda x: -x["market_value"]),
+        "yesterday_summary": {**_yesterday_summary(positions, pos_daily_info, anchor),
+                              "estimate_note": "万份收益型按估值日前净本金×官方万份收益估算，净值型按最新净值差计算；实际结息与费率以管理人确认为准"},
     }
 
 

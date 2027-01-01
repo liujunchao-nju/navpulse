@@ -309,6 +309,7 @@
         x.ref = x.provider_key;
         var mo = (st.meta_overrides || {})[x.provider_key] || {};
         x.meta = Object.assign({}, x.meta || {}, mo);
+        if (mo.unit_kind === "income" || mo.unit_kind === "nav") x.unit_kind = mo.unit_kind;
       });
       return list;
     },
@@ -836,20 +837,36 @@
     },
 
     searchUnified: async function (q) {
-      if (this.mode === "live") return this._req("GET", "api/search/unified?q=" + encodeURIComponent(q) + "&limit=10");
+      if (this.mode === "live") return this._req("GET", "api/search/unified?q=" + encodeURIComponent(q) + "&limit=14");
       var kw = String(q || "").trim().toLowerCase();
       var items = [], seen = {};
       (this.snapshot.instruments || []).forEach(function (it) {
-        if (!kw || it.name.toLowerCase().indexOf(kw) >= 0 || String(it.fund_code || "").indexOf(kw) >= 0 || String(it.share_code || "").toLowerCase().indexOf(kw) >= 0) {
+        if (!kw || it.name.toLowerCase().indexOf(kw) >= 0 || String(it.fund_code || "").indexOf(kw) >= 0 || String(it.share_code || "").toLowerCase().indexOf(kw) >= 0 || String(it.manager_org || "").toLowerCase().indexOf(kw) >= 0) {
           items.push({
             candidate_type: it.fund_code ? "fund" : (it.secid ? "market" : "bank_wealth"),
-            title: it.name, subtitle: (it.share_code || it.fund_code || it.secid) + " · 已在公开净值快照池",
-            code_label: it.share_code || it.fund_code || it.secid, provider_key: it.provider_key,
+            provider: it.provider || "manual",
+            title: it.name, subtitle: (it.share_code || it.fund_code || it.secid) + " · 已在公开净值快照池（" + (it.manager_org || it.channel_org || it.provider) + "）",
+            code_label: it.share_code || it.fund_code || it.secid, provider_key: it.provider_key, unit_kind: it.unit_kind,
             in_snapshot: true, action_label: "加入自选",
           });
           seen[it.provider_key] = true;
         }
       });
+      // 静态模式同时检索懒加载的建行精选目录池（只含目录索引，不重复拉银行服务器）
+      try {
+        var ccbData = await this.ccbCatalog({ keyword: q, limit: 12 });
+        (ccbData.items || []).forEach(function (x) {
+          var key = "ccb:" + x.product_code;
+          if (!seen[key] && items.length < 18) {
+            seen[key] = true;
+            items.push({
+              candidate_type: "bank_wealth", provider: "ccb", title: x.name,
+              subtitle: "建行代码 " + x.product_code + " · " + (x.manager_short || "理财机构") + "（建行在售目录精选）",
+              code_label: x.product_code, provider_key: key, unit_kind: x.unit_kind, in_snapshot: false, action_label: "加入自选",
+            });
+          }
+        });
+      } catch (e) {}
       if (kw && !this.bocCatalog) {
         try {
           var r = await fetch("data/bocwm_catalog.json");
@@ -878,8 +895,8 @@
       return this.bocCatalog;
     },
 
-    quickAdd: async function (q, channelOrg, preferredKey) {
-      if (this.mode === "live") return this._req("POST", "api/quick-add", { q: q, channel_org: channelOrg || "", watchlisted: true });
+    quickAdd: async function (q, channelOrg, preferredKey, unitKind) {
+      if (this.mode === "live") return this._req("POST", "api/quick-add", { q: q, channel_org: channelOrg || "", watchlisted: true, preferred_provider_key: preferredKey || "" });
       var self = this;
       function catCode(row) { return String(Array.isArray(row) ? row[0] : (row.share_code || row.code || "")); }
       function catName(row) { return String(Array.isArray(row) ? row[1] : (row.name || row.title || "")); }
@@ -904,7 +921,9 @@
         var name = catRow ? catName(catRow) : (String(q || "") !== sc ? String(q || "") : sc);
         if (!name || name === pkey) name = sc;
         var isBoc = pkey.indexOf("bocwm:") === 0;
-        var assetType = isBoc ? "bank_wealth" : (pkey.indexOf("fund:") === 0 ? "fund" : "bank_wealth");
+        var uk = (unitKind === "income" || unitKind === "nav") ? unitKind : (pkey.indexOf("cmb:") === 0 && String(sc).indexOf("7") === 0 ? "income" : "nav");
+        var provShort = pkey.split(":")[0];
+        var assetType = isBoc || ["icbc", "cmb", "ccb"].indexOf(provShort) >= 0 ? "bank_wealth" : (pkey.indexOf("fund:") === 0 ? "fund" : "bank_wealth");
         this._mutateLocal(function (s) {
           if (s.instruments_extra.every(function (i) { return i.provider_key !== pkey; })) {
             var dupSnap = (self.snapshot.instruments || []).some(function (i) { return i.provider_key === pkey; });
@@ -912,9 +931,9 @@
               s.instruments_extra.push({
                 provider_key: pkey, id: pkey, ref: pkey, name: name || sc, share_code: sc,
                 fund_code: assetType === "fund" && /^\d{6}$/.test(sc) ? sc : "",
-                asset_type: assetType, unit_kind: "nav", provider: isBoc ? "bocwm" : "manual",
+                asset_type: assetType, unit_kind: uk, provider: ["bocwm", "icbc", "cmb", "ccb"].indexOf(provShort) >= 0 ? provShort : "manual",
                 manager_org: isBoc ? "中银理财有限责任公司" : "", channel_org: channelOrg || "",
-                confirm_t: 1, watchlisted: true, series: [], price_map: {}, income_map: {}, metrics: {}, meta: {},
+                confirm_t: 1, watchlisted: true, series: [], price_map: {}, income_map: {}, metrics: {}, meta: { unit_kind: uk },
               });
             }
           }
@@ -935,7 +954,7 @@
       if (!chosen) {
         return { ok: false, reason: res.hint || "未找到产品", next_action: "manual_csv" };
       }
-      return this.quickAdd(chosen.code_label || q, channelOrg, chosen.provider_key || ("bocwm:" + chosen.code_label));
+      return this.quickAdd(chosen.code_label || q, channelOrg, chosen.provider_key || ("bocwm:" + chosen.code_label), chosen.unit_kind || chosen.unitKind || "");
     },
 
     syncFunds: function (codes, pages) {
@@ -949,6 +968,137 @@
     syncBocwmCatalog: function (force) {
       if (this.mode === "live") return this._req("POST", "api/sync/bocwm-catalog", { force: !!force });
       return Promise.resolve({ ok: true, count: (this.bocCatalog || []).length, message: "使用已打包的中银目录快照" });
+    },
+    syncBank: function (source, code, pages, channelOrg) {
+      if (this.mode === "live") return this._req("POST", "api/sync/bank", { source: source, code: code, pages: pages || 1, channel_org: channelOrg || "" });
+      return Promise.resolve({ ok: false, message: "静态公开门户不支持浏览器直接抓源（跨域限制）。已支持的产品可加入自选后跟随快照更新；其他产品可在详情中补录净值或用本地实时模式。" });
+    },
+    refreshInstrument: function (keyOrRef) {
+      if (this.mode === "live") return this._req("POST", "api/instruments/" + String(keyOrRef).replace(/^\//, "") + "/refresh");
+      return this.syncWatchlist().then(function (r) { return { ok: r.ok, message: r.message, static_refresh: true }; });
+    },
+    publicBankPool: function () {
+      if (this.mode === "live") return this._req("GET", "api/public-bank-pool");
+      var items = ((this.snapshot && this.snapshot.instruments) || []).filter(function (it) {
+        return it.asset_type === "bank_wealth" || it.unit_kind === "income" || it.provider === "bocwm" || it.provider === "icbc" || it.provider === "cmb" || it.provider === "ccb";
+      });
+      return Promise.resolve({ items: items, seed_state: { running: false } });
+    },
+    seedPublicBankPool: function () {
+      if (this.mode === "live") return this._req("POST", "api/public-bank-pool/seed", {});
+      return Promise.resolve({ ok: false, message: "公开精选池随每日快照自动更新，无需手动拉取。" });
+    },
+    compareInstruments: function (keys) {
+      var clean = (keys || []).filter(Boolean);
+      if (!clean.length) return Promise.resolve({ items: [] });
+      if (this.mode === "live") {
+        return this._req("GET", "api/compare?keys=" + encodeURIComponent(clean.map(String).join(",")));
+      }
+      var all = this._localInstrumentsFull();
+      var today = Domain.todayIso();
+      var items = [];
+      clean.forEach(function (k) {
+        var it = all.find(function (x) { return x.provider_key === k || String(x.id) === String(k); });
+        if (!it) return;
+        var m = Domain.computeInstrumentMetrics(it, today);
+        var series = it.series || [];
+        if (!series.length) {
+          var map = it.unit_kind === "income" ? it.income_map : it.price_map;
+          series = Object.keys(map || {}).sort().slice(-90).map(function (d) {
+            return it.unit_kind === "income" ? { date: d, wanshou: map[d].wanshou, yield7d_pct: map[d].yield7d_pct } : { date: d, unit_nav: map[d] };
+          });
+        }
+        items.push({
+          provider_key: it.provider_key, id: it.provider_key, db_id: it.db_id || null, ref: it.provider_key,
+          name: it.name, share_code: it.share_code || it.fund_code || "", fund_code: it.fund_code || "",
+          unit_kind: it.unit_kind, asset_type: it.asset_type, manager_org: it.manager_org || "", channel_org: it.channel_org || "",
+          risk_level: it.risk_level || "", term_text: it.term_text || "", currency: it.currency || "CNY",
+          metrics: m, series: series, income_disclosed: it.income_disclosed !== undefined ? it.income_disclosed : ((it.meta || {}).income_disclosed !== false),
+          extra_metrics: (it.meta || {}).extra_metrics || it.extra_metrics || {}, detail_url: it.detail_url || (it.meta || {}).detail_url || "",
+          fallback_from_previous: it.fallback_from_previous || false,
+        });
+      });
+      return Promise.resolve({ items: items });
+    },
+    _ensureCcbPool: async function () {
+      if (this.ccbPool) return this.ccbPool;
+      try {
+        var r = await fetch("data/ccb_pool.json", { cache: "no-cache" });
+        var j = r.ok ? await r.json() : { items: [] };
+        this.ccbPool = Array.isArray(j.items) ? j.items : (Array.isArray(j) ? j : []);
+        this.ccbPoolMeta = j.meta || {};
+      } catch (e) {
+        this.ccbPool = [];
+        this.ccbPoolMeta = {};
+      }
+      return this.ccbPool;
+    },
+    _filterCcbRows: function (rows, opts) {
+      opts = opts || {};
+      var kw = String(opts.keyword || "").trim().toLowerCase(), mgr = String(opts.manager || "").trim();
+      var onlyIncome = !!opts.onlyIncome || !!opts.only_income, sortBy = opts.sort_by || opts.sortBy || "date";
+      var arr = rows.filter(function (it) {
+        if (mgr && String(it.manager || "").indexOf(mgr) < 0 && String(it.manager_short || "").indexOf(mgr) < 0) return false;
+        if (onlyIncome && (it.unit_kind || it.k) !== "income") return false;
+        if (!kw) return true;
+        var name = String(it.name || it.n || "").toLowerCase(), code = String(it.product_code || it.c || "").toLowerCase(), m = String(it.manager_short || it.m || "").toLowerCase();
+        return name.indexOf(kw) >= 0 || code.indexOf(kw) >= 0 || m.indexOf(kw) >= 0;
+      }).map(function (x) {
+        if (x.product_code) return x;
+        return {
+          product_code: x.c, name: x.n, manager_short: x.m, manager: x.m, nav_date: x.d, unit_nav: x.u, wanshou: x.w,
+          yield7d_pct: x.y, unit_kind: x.k, sub_type: x.s, is_closed: x.s === "04",
+          detail_url: "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=" + encodeURIComponent(x.c),
+        };
+      });
+      if (sortBy === "wanshou") arr.sort(function (a, b) { return (b.wanshou === null || b.wanshou === undefined ? -1 : b.wanshou) - (a.wanshou === null || a.wanshou === undefined ? -1 : a.wanshou); });
+      else if (sortBy === "yield7d") arr.sort(function (a, b) { return (b.yield7d_pct || 0) - (a.yield7d_pct || 0); });
+      else if (sortBy === "unit_nav") arr.sort(function (a, b) { return (b.unit_nav || 0) - (a.unit_nav || 0); });
+      else arr.sort(function (a, b) { return String(b.nav_date || "").localeCompare(String(a.nav_date || "")); });
+      return arr;
+    },
+    ccbCatalog: async function (opts) {
+      opts = opts || {};
+      if (this.mode === "live") {
+        var qs = new URLSearchParams({
+          keyword: opts.keyword || "", manager: opts.manager || "", only_income: opts.only_income || opts.onlyIncome ? "true" : "false",
+          sort_by: opts.sort_by || opts.sortBy || "date", limit: String(opts.limit || 40), offset: String(opts.offset || 0),
+        });
+        return this._req("GET", "api/ccb/catalog?" + qs.toString());
+      }
+      var pool = await this._ensureCcbPool();
+      var filtered = this._filterCcbRows(pool, opts);
+      var lim = opts.limit || 40, off = opts.offset || 0;
+      var managers = {};
+      pool.forEach(function (raw) { var m = raw.m || raw.manager_short || "其他"; managers[m] = (managers[m] || 0) + 1; });
+      return {
+        items: filtered.slice(off, off + lim),
+        total_filtered: filtered.length,
+        state: {
+          mode: "static", cached_count: pool.length, cache_updated_at: (this.ccbPoolMeta || {}).updated_at || (this.snapshot || {}).generated_at || "",
+          total_reported: (this.ccbPoolMeta || {}).source_total || pool.length, complete: false, running: false,
+          managers: Object.keys(managers).map(function (k) { return { manager: k, count: managers[k] }; }).sort(function (a, b) { return b.count - a.count; }).slice(0, 24),
+        },
+      };
+    },
+    ccbCatalogRefresh: function (opts) {
+      if (this.mode === "live") return this._req("POST", "api/ccb/catalog/refresh", opts || {});
+      return Promise.resolve({ ok: false, message: "静态公开站的建行精选目录随 GitHub Actions 快照每日自动更新，无需手动刷新。" });
+    },
+    ccbCatalogProgress: function () {
+      if (this.mode === "live") return this._req("GET", "api/ccb/catalog/progress");
+      return Promise.resolve({ mode: "static", running: false, cached_count: (this.ccbPool || []).length });
+    },
+    ccbLookupCode: function (code, channelOrg) {
+      if (this.mode === "live") return this._req("POST", "api/ccb/lookup-code", { code: code, channel_org: channelOrg || "建设银行" });
+      var self = this;
+      return this._ensureCcbPool().then(function () {
+        var hit = self._filterCcbRows(self.ccbPool || [], { keyword: code }).find(function (x) { return x.product_code.toUpperCase() === String(code).toUpperCase(); });
+        if (hit) {
+          return self.quickAdd(hit.product_code, channelOrg || "建设银行", "ccb:" + hit.product_code, hit.unit_kind).then(function (r) { r.found_in_pool = true; return r; });
+        }
+        return { ok: false, reason: "该代码不在当前静态建行精选目录中（可能不在前批抓取的页内）。可点「手动补净值」按代码建档，或在本机实时模式一键精确拉取。" };
+      });
     },
     syncQuotes: function (secids) {
       if (this.mode === "live") return this._req("POST", "api/sync/quotes", { secids: secids });

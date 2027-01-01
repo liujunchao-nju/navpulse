@@ -49,11 +49,14 @@ jobs:
             BASE="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
           fi
           curl -fsSL --max-time 20 "${BASE}/data/snapshot.json" -o prev_published_snapshot.json || true
+          curl -fsSL --max-time 20 "${BASE}/data/ccb_pool.json" -o prev_ccb_pool.json || true
 
       - name: Fetch public data & build static bundle
+        timeout-minutes: 20
         run: python scripts/build_snapshot.py
         env:
           PREV_SNAPSHOT_FILE: prev_published_snapshot.json
+          PREV_CCB_POOL_FILE: prev_ccb_pool.json
           PYTHONUTF8: "1"
 
       - name: Configure GitHub Pages
