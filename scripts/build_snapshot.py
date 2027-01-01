@@ -127,12 +127,21 @@ def worker_run(out_dir: Path) -> int:
                     })
             except Exception as exc:
                 print(f"[snapshot] CCB page {pg} skipped: {str(exc)[:80]}", flush=True)
-        ccb_codes, _ = pick_ccb_representatives(raw_pool, limit=14) if raw_pool else (list(PUBLIC_CCB_FALLBACK_CODES), {})
+        import time as _time
+        ccb_codes, ccb_hints = pick_ccb_representatives(raw_pool, limit=14) if raw_pool else (list(PUBLIC_CCB_FALLBACK_CODES), {})
         print(f"[snapshot] syncing CCB representative products ({len(ccb_codes)})...", flush=True)
         r_ccb_list = []
         for sc in ccb_codes:
+            hint = ccb_hints.get(sc)
             try:
-                r_ccb_list.append(sy.sync_ccb_product(session, sc, pages=1, tenant_id=1))
+                r = sy.sync_ccb_product(session, sc, pages=1, item_hint=hint, tenant_id=1)
+                # 若首次只拿到极少点（历史文件瞬时网络失败落入单点兜底），补拉一次完整历史
+                if r.get("ok") and int(r.get("records") or 0) < 5:
+                    _time.sleep(2.0)
+                    r2 = sy.sync_ccb_product(session, sc, pages=1, item_hint=hint, tenant_id=1)
+                    if int(r2.get("records") or 0) > int(r.get("records") or 0):
+                        r = r2
+                r_ccb_list.append(r)
             except Exception as exc:
                 session.rollback()
                 print(f"[snapshot] CCB {sc} failed: {str(exc)[:100]}", flush=True)
@@ -200,6 +209,22 @@ def merge_fallback(payload: dict, prev: dict | None) -> dict:
     )
     current_map = {it["provider_key"]: it for it in payload.get("instruments", [])}
     payload["instruments"] = list(current_map.values())
+    if prev:
+        prev_map_full = {it.get("provider_key"): it for it in prev.get("instruments", []) if it.get("provider_key")}
+        healed = 0
+        for it in payload["instruments"]:
+            pk = it.get("provider_key")
+            ps = (prev_map_full.get(pk) or {}).get("series") or []
+            cs = it.get("series") or []
+            if len(ps) >= 10 and len(cs) < 5:
+                merged_s = {x["date"]: x for x in ps}
+                for x in cs:
+                    merged_s[x["date"]] = x
+                it["series"] = [merged_s[k] for k in sorted(merged_s)]
+                it["fallback_series_merged_from_prev"] = True
+                healed += 1
+        if healed:
+            print(f"[snapshot] healed {healed} short CCB/bank series from previous snapshot", flush=True)
     if prev:
         prev_map = {it.get("provider_key"): it for it in prev.get("instruments", []) if it.get("provider_key")}
         added = 0
