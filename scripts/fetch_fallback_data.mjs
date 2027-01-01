@@ -38,13 +38,18 @@ if (manifestBuf) {
       for (const [b, h] of Object.entries((manifest.curve_buckets && manifest.curve_buckets.hashes) || {})) {
         if (h) paths.add(`curves/${b}.json`);
       }
-      // 倒排搜索分片：镜像 char 0..63 与 row 块（cp 块在缺失时 marketStore 已做 404 降级），保证同源兜底时搜索也可用
+      // 倒排搜索分片：镜像 char 0..63、row 块（文件名为块起始下标 0,1000,2000…）与 manifest 列出的 cp 前缀分片
       const searchMeta = manifest.search_index || {};
       const blockSize = Number(searchMeta.block_size || 1000) || 1000;
-      const rowBlocks = Math.min(80, Math.ceil(Number(searchMeta.count || 0) / blockSize));
+      const rowBlocks = Math.min(120, Math.ceil(Number(searchMeta.count || 0) / blockSize));
       if (searchMeta.hash && rowBlocks > 0) {
         for (let b = 0; b < 64; b++) paths.add(`search/char/${b}.json`);
-        for (let i = 0; i < rowBlocks; i++) paths.add(`search/rows/${i}.json`);
+        for (let i = 0; i < rowBlocks; i++) paths.add(`search/rows/${i * blockSize}.json`);
+        if (Array.isArray(searchMeta.cp_prefixes)) {
+          for (const p2 of searchMeta.cp_prefixes) {
+            if (/^[a-z0-9]{2}$/i.test(String(p2))) paths.add(`search/cp/${String(p2).toLowerCase()}.json`);
+          }
+        }
       }
       const list = Array.from(paths);
       let ok = 0;

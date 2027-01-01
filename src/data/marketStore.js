@@ -11,6 +11,11 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function stripTrailingSlash(s) { return String(s || '').replace(/\/+$/, '') + '/'; }
 
+function localTodayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function getDefaultAliases() {
   return { WFDY1D1A01: 'icbc:WFDY1D1A' };
 }
@@ -28,7 +33,8 @@ export function createMarketStore(options = {}) {
     _legacyCurveCache: new Map(),
     _curveBucketsLoaded: new Map(),   // bucket -> { hash, data: {pk: packedCurve}, unpacked: {pk: unpacked} }
     _crossParts: new Map(),           // group -> array of part arrays (raw 13-col rows)
-    _crossByKey: new Map(),           // provider_key -> decoded cross row (lazy enriched cache optional)
+    _crossByKey: new Map(),           // provider_key -> 13-col cross row
+    _crossKeysByGroup: new Map(),     // group -> Set<provider_key>，用于刷新/重载时精确清理该组旧贡献
     _crossGroupsLoaded: new Set(),
     _crossLoadPromises: new Map(),
     _crossIndexByCode: new Map(),     // codeLower -> array of provider_keys
@@ -131,10 +137,11 @@ export function createMarketStore(options = {}) {
           const url = base + path + (expectedHash ? `?v=${encodeURIComponent(expectedHash)}` : '');
           const r = await fetch(url, { signal: ctrl.signal, cache: 'no-cache' });
           clearTimeout(timer);
-          if (r.status === 404 && path.startsWith('search/cp/')) return [];
+          if (r.status === 404 && path.startsWith('search/cp/') && base !== this.fallbackBase) return [];
           if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
           const j = await r.json();
-          if (expectedHash) cacheSet(`shard:${path}:${expectedHash}`, j).catch(() => {});
+          // 备用源（同源镜像）可能是旧版 manifest 对应的分片，绝不写入主源新哈希的缓存键以防跨版本污染
+          if (expectedHash && base !== this.fallbackBase) cacheSet(`shard:${path}:${expectedHash}`, j).catch(() => {});
           if (base === this.fallbackBase) this._status.using_fallback = true;
           return j;
         } catch (e) {
@@ -142,10 +149,27 @@ export function createMarketStore(options = {}) {
           lastErr = e;
         }
       }
-      if (path.startsWith('search/cp/') || path.startsWith('search/char/') || path.startsWith('search/rows/')) {
-        return path.startsWith('search/rows/') ? [] : (path.startsWith('search/cp/') ? [] : {});
-      }
+      // 全源失败直接抛错，由搜索/截面调用方决定降级且绝不缓存失败结果（下次可重试）
       throw lastErr || new Error('分片加载失败: ' + path);
+    },
+
+    _removeCrossGroupFromIndex(group) {
+      const prevKeys = this._crossKeysByGroup.get(group);
+      if (!prevKeys) return;
+      for (const k of prevKeys) {
+        const row = this._crossByKey.get(k);
+        this._crossByKey.delete(k);
+        if (row && Array.isArray(row)) {
+          const codeLow = String(row[1] || '').toLowerCase();
+          const list = codeLow ? this._crossIndexByCode.get(codeLow) : null;
+          if (list) {
+            const next = list.filter((x) => x !== k);
+            if (next.length) this._crossIndexByCode.set(codeLow, next);
+            else this._crossIndexByCode.delete(codeLow);
+          }
+        }
+      }
+      this._crossKeysByGroup.delete(group);
     },
 
     async _loadCrossGroup(group) {
@@ -158,19 +182,29 @@ export function createMarketStore(options = {}) {
       }
       const p = (async () => {
         const partArrays = [];
+        let okParts = 0, failParts = 0;
         // 并行度限制 3，避免瞬时同时拉十几个分片占用带宽；每片写入内存缓存
         for (let i = 0; i < grp.parts.length; i += 3) {
           const slice = grp.parts.slice(i, i + 3);
-          const res = await Promise.all(slice.map((path) => this._fetchJsonShard(path, grp.hash, 12000).catch(() => [])));
+          const res = await Promise.all(slice.map((path) => this._fetchJsonShard(path, grp.hash, 12000)
+            .then((arr) => { okParts++; return Array.isArray(arr) ? arr : []; })
+            .catch(() => { failParts++; return null; })));
           res.forEach((arr) => { if (Array.isArray(arr)) partArrays.push(arr); });
           await sleep(0); // 让出主线程给交互/绘制
         }
+        // 若组内部分片加载失败：已有旧完整数据时保留旧数据不动；不标记 _crossGroupsLoaded，下次调用可重试
+        if (failParts > 0 && this._crossParts.has(group)) return;
         this._crossParts.set(group, partArrays);
-        this._crossGroupsLoaded.add(group);
+        if (failParts === 0 || okParts > 0) {
+          if (failParts === 0) this._crossGroupsLoaded.add(group);
+        }
+        this._removeCrossGroupFromIndex(group);
+        const keySet = new Set();
         for (const arr of partArrays) {
           for (const row of arr) {
             if (!Array.isArray(row) || !row[0]) continue;
             const k = row[0];
+            keySet.add(k);
             this._crossByKey.set(k, row);
             const codeLow = String(row[1] || '').toLowerCase();
             if (codeLow) {
@@ -180,6 +214,7 @@ export function createMarketStore(options = {}) {
             }
           }
         }
+        this._crossKeysByGroup.set(group, keySet);
         this._status.cross_section_instruments_count = this._crossByKey.size;
       })();
       this._crossLoadPromises.set(group, p);
@@ -288,9 +323,23 @@ export function createMarketStore(options = {}) {
         else if (curve && curve.legacy && curve.legacy.name) base.name = curve.legacy.name;
       }
 
-      const price_map = Object.assign({}, (curve && curve.price_map) || {}, base.price_map || {});
-      const income_map = Object.assign({}, (curve && curve.income_map) || {}, base.income_map || {});
-      const change_pct_map = Object.assign({}, (curve && curve.change_pct_map) || {}, base.change_pct_map || {});
+      // 单位口径优先级：本地已验证主档/手建主档 > 截面口径 > 曲线自身口径 > 默认 nav；绝不在有 income 曲线时误判为净值型
+      const resolvedUk = (localExtra && localExtra.unit_kind) || base.unit_kind || (curve && curve.unit_kind) || 'nav';
+      base.unit_kind = resolvedUk;
+      if (!crossInst) {
+        if (pk.startsWith('fund:')) base.asset_type = resolvedUk === 'income' ? 'money_fund' : 'fund';
+        else base.asset_type = base.asset_type || 'bank_wealth';
+      }
+
+      const todayStr = localTodayIso();
+      const rawPrice = Object.assign({}, (curve && curve.price_map) || {}, base.price_map || {});
+      const rawIncome = Object.assign({}, (curve && curve.income_map) || {}, base.income_map || {});
+      const rawChg = Object.assign({}, (curve && curve.change_pct_map) || {}, base.change_pct_map || {});
+      // 节假日预披露的未来归属日（如 2027-01-03）不进入估值 price_map/income_map，避免污染最新净值与昨日收益
+      const price_map = {}, income_map = {}, change_pct_map = {};
+      for (const d of Object.keys(rawPrice)) if (d <= todayStr) price_map[d] = rawPrice[d];
+      for (const d of Object.keys(rawIncome)) if (d <= todayStr) income_map[d] = rawIncome[d];
+      for (const d of Object.keys(rawChg)) if (d <= todayStr) change_pct_map[d] = rawChg[d];
 
       // 截面最新点若比曲线更晚，补充进去（分片追加的新披露立即生效）；若曲线含节假日预披露更晚的归属日，曲线点保留由核心按 anchor 过滤
       let series = [];
@@ -322,8 +371,10 @@ export function createMarketStore(options = {}) {
         if (localExtra.channel_org) out.channel_org = localExtra.channel_org;
         if (localExtra.currency) out.currency = localExtra.currency;
         if (localExtra.manager_org && !out.manager_org) out.manager_org = localExtra.manager_org;
-        if (localExtra.unit_kind && !curve && !crossDecoded) out.unit_kind = localExtra.unit_kind;
+        if (localExtra.unit_kind) out.unit_kind = localExtra.unit_kind;
         out.meta = meta;
+      } else {
+        out.meta = Object.assign({}, base.meta || {}, meta);
       }
       return out;
     },
@@ -675,10 +726,8 @@ export function createMarketStore(options = {}) {
           this._crossGroupsLoaded.delete(g);
           this._crossLoadPromises.delete(g);
           // 重新加载已加载过的组或用户常用组
-          if (this._crossParts.has(g) || ['etfs', 'ccb', 'cmb_open'].includes(g)) {
-            // 清掉该组旧的 _crossByKey 贡献条目再加载（后台异步，不阻塞本次返回）
-            this._crossParts.delete(g);
-          }
+          this._removeCrossGroupFromIndex(g);
+          this._crossParts.delete(g);
         }
       }
       // 剔除过期的曲线桶缓存以便按新哈希重拉
@@ -751,6 +800,7 @@ export function createMarketStore(options = {}) {
             if (!Array.isArray(r)) continue;
             const st = r[10] || 'unknown';
             if (filter.only_open !== false && st !== 'open' && st !== 'unknown') continue;
+            if (r[5] && String(r[5]) > localTodayIso()) continue;
             if (filter.unit_kind === 'income' && r[4] !== 'income') continue;
             if (filter.manager && String(r[3] || '').indexOf(filter.manager) < 0) continue;
             if (filter.risk_level && String(r[9] || '') !== filter.risk_level) continue;

@@ -125,7 +125,10 @@ export async function decodeFragmentPack(hashText) {
   let bytes = b64UrlToBytes(p);
   if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzipBytes(bytes);
   const obj = JSON.parse(td.decode(bytes));
-  if (!obj || (!obj.local && !Array.isArray(obj.transactions))) throw new Error('导入包格式不完整');
+  if (!obj || typeof obj !== 'object') throw new Error('导入包格式不完整');
+  if (!Array.isArray(obj.transactions) && !(obj.local && typeof obj.local === 'object' && Array.isArray(obj.local.transactions))) {
+    throw new Error('导入包缺少流水记录字段（transactions），已拒绝以防清空账本');
+  }
   return obj.local ? obj : { app: 'NavPulsePack', local: obj };
 }
 

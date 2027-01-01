@@ -33,8 +33,13 @@ export async function getVapidKeys(env) {
   }
   const kp = await generateVapidKeyPair();
   const jsonStr = JSON.stringify(kp);
-  await env.SYNC_DB.prepare('INSERT INTO pub_config (k, v, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at')
+  // 并发首次初始化防覆盖：仅当不存在时插入，随后统一读回数据库实际保存的密钥，避免两台设备拿到不同 VAPID 公钥
+  await env.SYNC_DB.prepare('INSERT INTO pub_config (k, v, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING')
     .bind('vapid', jsonStr, new Date().toISOString()).run();
+  const saved = await env.SYNC_DB.prepare('SELECT v FROM pub_config WHERE k = ?').bind('vapid').first();
+  if (saved && saved.v) {
+    try { return JSON.parse(saved.v); } catch (e) {}
+  }
   return kp;
 }
 

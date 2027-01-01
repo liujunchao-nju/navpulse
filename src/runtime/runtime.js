@@ -3,7 +3,7 @@
 import { createToastManager } from './toast.js';
 import { encodeLedgerToken, decodeLedgerToken, decodeFragmentPack, extractFragmentParam, encodePairBundle, decodePairBundle, bytesToB64Url, b64UrlToBytes } from './tokenCodec.js';
 import { parseSmartPaste } from './pasteParser.js';
-import { diffLocalChanges, ensureEntityUids } from './syncDiff.js';
+import { ensureEntityUids } from './syncDiff.js';
 
 const LEGACY_SYNC_LS_KEY = 'navpulse_sync_cfg_v1';
 const LS_PREFS_KEY = 'navpulse_ui_prefs_v2';
@@ -34,6 +34,8 @@ export function createAppRuntime(deps = {}) {
     syncEngine: null,
     dekKey: null,
     syncCreds: null,
+    entityHmacKey: null,
+    _deviceWrapKey: null,
     deviceId: '',
     _legacyStateCache: null,
     _syncPushTimer: null,
@@ -159,10 +161,15 @@ export function createAppRuntime(deps = {}) {
         }
         this.state.sync.deviceId = this.deviceId;
 
-        const creds = await this.storage.getKV('sync_v2_creds');
-        if (creds && creds.vaultId && creds.deviceToken && creds.endpoint) {
+        const rawCreds = await this.storage.getKV('sync_v2_creds');
+        const creds = rawCreds ? await this._openSyncCreds(rawCreds) : null;
+        if (creds && creds.vaultId && creds.deviceToken && creds.dekB64 && creds.endpoint) {
           this.syncCreds = creds;
           this.dekKey = await this._importAesKeyFromB64(creds.dekB64);
+          if (!creds.entityHmacKeyB64) creds.entityHmacKeyB64 = bytesToB64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+          this.entityHmacKey = await this._importEntityHmacKey(creds.entityHmacKeyB64);
+          await this._migrateLegacySyncKvForVault(creds.vaultId);
+          await this._persistSyncCreds();
           this.state.sync.endpoint = creds.endpoint;
           this.state.sync.vaultId = creds.vaultId;
           this.state.sync.deviceLabel = creds.deviceLabel || '';
@@ -283,7 +290,10 @@ export function createAppRuntime(deps = {}) {
         };
         setInterval(checkAppVer, 180000);
         if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+          const hadControllerAtBind = !!navigator.serviceWorker.controller;
           navigator.serviceWorker.addEventListener('controllerchange', () => {
+            // 首次安装 SW 执行 clients.claim() 接管当前新页面时绝不刷新；只有版本升级替换旧 SW 或用户主动点更新才刷新一次
+            if (!hadControllerAtBind && !this._userRequestedSwUpdate) return;
             if (!this.state._swReloading) { this.state._swReloading = true; window.location.reload(); }
           });
         }
@@ -315,8 +325,9 @@ export function createAppRuntime(deps = {}) {
 
     async applyUpdateNow() {
       if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+        this._userRequestedSwUpdate = true;
         try {
-          const reg = await navigator.serviceWorker.getRegistration();
+          const reg = await this._getSwRegistrationSafe();
           if (reg && reg.waiting) { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); return; }
           if (reg) await reg.update();
         } catch (e) {}
@@ -339,12 +350,14 @@ export function createAppRuntime(deps = {}) {
         if (!(ls.transactions || []).some((t) => t.status === 'pending')) return;
         const insts = await this.market.buildInstrumentsForLedger(ls);
         if (!this.core || !this.core.autoConfirmPendingInState) return;
-        const r = this.core.autoConfirmPendingInState({ ...ls, instruments: insts });
-        const nextState = r && r.state ? r.state : ls;
-        const cnt = (r && r.confirmedCount) || 0;
-        if (!cnt) return;
-        // 有实际确认笔数才写入，并产生同步 op
-        await this._mutateLedger((draft) => { this._replaceDraft(draft, nextState); }, { skipReload: true });
+        // 只在事务外准备行情；真正计算与写入在事务内基于最新 draft 进行，仅替换 transactions，绝不整库覆盖并发新增
+        await this._mutateLedger((draft) => {
+          if (!(draft.transactions || []).some((t) => t.status === 'pending')) return;
+          const r = this.core.autoConfirmPendingInState(Object.assign({}, draft, { instruments: insts }), { today: todayLocalIso() });
+          if (r && r.confirmedCount > 0 && r.state && Array.isArray(r.state.transactions)) {
+            draft.transactions = r.state.transactions;
+          }
+        }, { skipReload: true });
       } catch (e) {}
     },
 
@@ -862,6 +875,8 @@ export function createAppRuntime(deps = {}) {
         fee: '0',
         note: '',
         confirmedMode: 'pending',
+        _sharesManual: false,
+        _navAutoFilled: !!(inst && ((inst.metrics && inst.metrics.unit_nav) || inst.current_price)),
         instResults: [],
         instQuery: '',
         instSearching: false,
@@ -889,7 +904,17 @@ export function createAppRuntime(deps = {}) {
       this.state.txDraft.instrument_title = cand.title || cand.name || pk;
       this.state.txDraft.instrument_unit_kind = cand.unit_kind || 'nav';
       this.state.txDraft.asset_type = cand.asset_type || 'bank_wealth';
-      if (cand.nav_date || cand.metrics) this.state.txDraft.nav = String(cand.latest_nav || (cand.metrics && cand.metrics.unit_nav) || this.state.txDraft.nav || '');
+      if (this.state.txDraft.confirmedMode === 'confirmed') {
+        if (cand.nav_date || cand.metrics || cand.latest_nav) {
+          this.state.txDraft.nav = String(cand.latest_nav || (cand.metrics && cand.metrics.unit_nav) || this.state.txDraft.nav || '');
+          this.state.txDraft._navAutoFilled = true;
+        }
+      } else {
+        // 在途模式不写入隐藏 nav 字段，只展示参考信息，杜绝历史净值误参与确认
+        this.state.txDraft.nav = '';
+        this.state.txDraft._navAutoFilled = false;
+      }
+      this._recalcAutoShares();
       this.state.txDraft.instResults = [];
       this.state.txDraft.instQuery = '';
       this._recalcTxPreview();
@@ -906,19 +931,40 @@ export function createAppRuntime(deps = {}) {
     },
 
     setTxDraft(patch) {
-      const prevAmount = this.state.txDraft.amount, prevShares = this.state.txDraft.shares;
-      Object.assign(this.state.txDraft, patch || {});
+      const p = Object.assign({}, patch || {});
       const d = this.state.txDraft;
-      if ('amount' in (patch || {}) || 'nav' in (patch || {})) {
-        const amt = parseFloat(String(d.amount).replace(/,/g, ''));
-        const nav = parseFloat(String(d.nav).replace(/,/g, ''));
-        if (d.confirmedMode === 'confirmed' && amt > 0 && nav > 0) d.shares = String(Number((amt / nav).toFixed(4)));
-      } else if ('shares' in (patch || {})) {
+      if ('confirmedMode' in p && p.confirmedMode !== d.confirmedMode) {
+        if (p.confirmedMode === 'pending') {
+          // 切回在途模式时清除自动带入的旧净值与推算份额，杜绝用历史净值误确认
+          if (d._navAutoFilled) d.nav = '';
+          d.shares = '';
+          d._sharesManual = false;
+        }
+      }
+      if ('amount' in p) d._sharesManual = false;
+      if ('shares' in p && p.shares !== '' && p.shares !== undefined) d._sharesManual = true;
+      if ('nav' in p) d._navAutoFilled = false;
+      Object.assign(d, p);
+      if (d.confirmedMode === 'confirmed' && !d._sharesManual && ('amount' in p || 'nav' in p || 'fee' in p)) {
+        this._recalcAutoShares();
+      } else if ('shares' in p && !('amount' in p)) {
         const sh = parseFloat(String(d.shares).replace(/,/g, ''));
         const nav = parseFloat(String(d.nav).replace(/,/g, ''));
-        if (sh > 0 && nav > 0) d.amount = String(Number((sh * nav).toFixed(2)));
+        if (sh > 0 && nav > 0) d.amount = String(Number((sh * nav + Number(d.fee || 0)).toFixed(2)));
       }
       this._recalcTxPreview();
+    },
+
+    // 份额自动折算严格对齐核心 resolveConfirmedFields 公式：(金额 - 手续费) / 净值，内部按 2 位小数净申购份额再保留 4 位
+    _recalcAutoShares() {
+      const d = this.state.txDraft;
+      const amt = parseFloat(String(d.amount).replace(/,/g, ''));
+      const nav = parseFloat(String(d.nav).replace(/,/g, ''));
+      const fee = Number(d.fee || 0) || 0;
+      if (d.confirmedMode === 'confirmed' && amt > 0 && nav > 0) {
+        const shCore = Math.round(Math.max(0, amt - fee) / nav * 100) / 100;
+        d.shares = String(Number(shCore.toFixed(4)));
+      }
     },
 
     _recalcTxPreview() {
@@ -928,7 +974,7 @@ export function createAppRuntime(deps = {}) {
       if (d.confirmedMode === 'pending') {
         d.previewText = `预计扣款/赎回参考金额约 ¥${moneyFmt(amt || sh * nav)}，申购按确认日净值自动折算份额（预计确认日随产品规则顺延）。`;
       } else {
-        const effShares = sh || (nav > 0 ? amt / nav : 0);
+        const effShares = sh || (nav > 0 ? Math.max(0, amt - fee) / nav : 0);
         const effAmt = amt || sh * nav;
         d.previewText = `预计确认金额 ¥${moneyFmt(effAmt)}，份额约 ${effShares.toFixed(2)} 份，手续费 ¥${moneyFmt(fee)}。`;
       }
@@ -950,18 +996,28 @@ export function createAppRuntime(deps = {}) {
       }
       this.state.modal.busy = true;
       try {
-        this._lastInstrumentsForCore = await this.market.buildInstrumentsForLedger(await this.storage.getState());
-        // 若所选产品不在 instruments_extra 且非纯截面直接可识别，确保主档存在（运行时的 buildInstruments 已能从公开分片组装）
+        // 确保候选主档已进入本次计算 instruments（即使从未加入自选直接从选品/详情打开记账，也能解析到产品）
+        const preLs = await this.storage.getState();
+        this._lastInstrumentsForCore = await this.market.buildInstrumentsForLedger(preLs);
+        if (!(this._lastInstrumentsForCore || []).some((x) => x.provider_key === d.instrument_id) && this.market.getInstrumentBundle) {
+          try {
+            const b = await this.market.getInstrumentBundle(d.instrument_id);
+            if (b) this._lastInstrumentsForCore = [...(this._lastInstrumentsForCore || []), Object.assign({ unit_kind: d.instrument_unit_kind || 'nav', asset_type: d.asset_type || 'bank_wealth', name: d.instrument_title || d.instrument_id }, b)];
+          } catch (e) {}
+        }
+        const isPending = d.confirmedMode === 'pending' && d.side !== 'DIVIDEND';
+        const useShares = !isPending && !d._sharesManual ? null : sharesNum; // 自动推算份额交由核心按手续费重算，手填份额优先
         await this._mutateLedger((draft) => {
           const payload = {
             instrument_id: d.instrument_id, side: d.side, order_date: d.order_date,
-            confirm_date: d.confirmedMode === 'confirmed' ? (d.order_date || todayLocalIso()) : undefined,
-            amount: amountNum, shares: sharesNum, nav: navNum, fee: Number(d.fee || 0),
+            confirm_date: isPending ? undefined : (d.order_date || todayLocalIso()),
+            amount: amountNum,
+            shares: isPending ? (d.side === 'SELL' ? sharesNum : null) : useShares,
+            nav: isPending ? null : navNum,
+            fee: Number(d.fee || 0),
             channel_org: d.channel_org || '默认平台', note: d.note || '',
-            status: d.confirmedMode === 'confirmed' || d.side === 'DIVIDEND' ? 'confirmed' : 'pending',
+            status: isPending ? 'pending' : 'confirmed',
           };
-          // 补 ensure instruments_extra 记录（若是截面标的而无本地副本，不强制建空壳以免与分片合并冲突；直接传给 core）
-          const stInput = { ...draft, instruments: this._instrumentsCacheForTx || draft.instruments_extra || [] };
           const r = this.core.applyTxToState({ ...draft }, payload, { instruments: this._lastInstrumentsForCore || undefined });
           const nextState = r && r.state ? r.state : null;
           if (nextState) this._replaceDraft(draft, nextState);
@@ -982,8 +1038,9 @@ export function createAppRuntime(deps = {}) {
 
     openConfirmModal(tx) {
       this.state.confirmDraft = {
-        tx_id: tx.id, confirm_date: tx.expected_confirm_date || todayLocalIso(),
+        tx_id: tx.uid || tx.id, confirm_date: tx.expected_confirm_date || todayLocalIso(),
         nav: tx.nav || '', shares: tx.shares || '', amount: tx.amount || '', fee: tx.fee || 0,
+        _sharesManual: !!tx.shares,
         _title: tx.instrument_name || '', _side: tx.side,
       };
       this.openModal('confirmTx', { tx });
@@ -992,9 +1049,11 @@ export function createAppRuntime(deps = {}) {
     setConfirmDraft(patch) {
       Object.assign(this.state.confirmDraft, patch || {});
       const c = this.state.confirmDraft;
-      const nav = Number(c.nav || 0);
-      if ('amount' in (patch || {}) && nav > 0) c.shares = String(Number((Number(c.amount || 0) / nav).toFixed(4)));
-      if ('shares' in (patch || {}) && nav > 0) c.amount = String(Number((Number(c.shares || 0) * nav).toFixed(2)));
+      const nav = Number(c.nav || 0), fee = Number(c.fee || 0) || 0;
+      if ('amount' in (patch || {})) c._sharesManual = false;
+      if ('shares' in (patch || {}) && patch.shares !== '' && patch.shares !== undefined) c._sharesManual = true;
+      if ('amount' in (patch || {}) && nav > 0 && !c._sharesManual) c.shares = String(Math.round(Math.max(0, Number(c.amount || 0) - fee) / nav * 100) / 100);
+      if ('shares' in (patch || {}) && nav > 0 && c._sharesManual) c.amount = String(Number((Number(c.shares || 0) * nav + fee).toFixed(2)));
     },
 
     async submitConfirm() {
@@ -1003,7 +1062,7 @@ export function createAppRuntime(deps = {}) {
       this.state.modal.busy = true;
       try {
         await this._mutateLedger((draft) => {
-          const r = this.core.confirmTxInState(draft, c.tx_id, { confirm_date: c.confirm_date, nav: Number(c.nav), shares: Number(c.shares) || null, amount: Number(c.amount) || null, fee: Number(c.fee || 0) });
+          const r = this.core.confirmTxInState(draft, c.tx_id, { confirm_date: c.confirm_date, nav: Number(c.nav), shares: c._sharesManual ? (Number(c.shares) || null) : null, amount: Number(c.amount) || null, fee: Number(c.fee || 0) });
           this._replaceDraft(draft, r.state || r);
           return r.tx || r;
         });
@@ -1019,35 +1078,50 @@ export function createAppRuntime(deps = {}) {
     },
 
     async cancelPendingTx(txId) {
-      const prev = JSON.parse(JSON.stringify((await this.storage.getState()).transactions || []));
+      const beforeState = await this.storage.getState();
+      const prevItem = (beforeState.transactions || []).find((x) => (x.uid && String(x.uid) === String(txId)) || String(x.id) === String(txId));
       await this._mutateLedger((draft) => {
         const r = this.core.cancelTxInState ? this.core.cancelTxInState(draft, txId) : null;
         if (r && r.state) this._replaceDraft(draft, r.state);
-        else { const t = (draft.transactions || []).find((x) => Number(x.id) === Number(txId)); if (t) t.status = 'cancelled'; }
+        else { const t = (draft.transactions || []).find((x) => (x.uid && String(x.uid) === String(txId)) || String(x.id) === String(txId)); if (t) t.status = 'cancelled'; }
       });
       this.toast('info', '已取消该在途记录', {
         actionLabel: '撤销', life: 7000,
-        onAction: async () => { await this._mutateLedger((draft) => { draft.transactions = prev; }); },
+        onAction: async () => {
+          if (!prevItem) return;
+          // 仅恢复本次取消的那一笔，绝不回滚整个数组覆盖撤销窗口内的新增流水
+          await this._mutateLedger((draft) => {
+            const cur = (draft.transactions || []).find((x) => (prevItem.uid && x.uid === prevItem.uid) || String(x.id) === String(prevItem.id));
+            if (cur) Object.assign(cur, JSON.parse(JSON.stringify(prevItem)));
+          });
+        },
       });
     },
 
     async deleteTx(txId) {
-      const prev = JSON.parse(JSON.stringify((await this.storage.getState()).transactions || []));
+      const beforeState = await this.storage.getState();
+      const prevItems = (beforeState.transactions || []).filter((t) => (t.uid && String(t.uid) === String(txId)) || String(t.id) === String(txId));
       await this._mutateLedger((draft) => {
         if (this.core.deleteTxInState) {
           const r = this.core.deleteTxInState(draft, txId);
           this._replaceDraft(draft, r.state || r);
-        } else draft.transactions = (draft.transactions || []).filter((t) => Number(t.id) !== Number(txId));
+        } else draft.transactions = (draft.transactions || []).filter((t) => !prevItems.includes(t) && !((t.uid && String(t.uid) === String(txId)) || String(t.id) === String(txId)));
       });
       this.toast('info', '已删除这笔记录（账本市值已同步重算）', {
         actionLabel: '撤销', life: 8000,
         onAction: async () => {
-          await this._mutateLedger((draft) => {
-            if (this.core.restoreTxInState) {
-              const found = prev.find((t) => Number(t.id) === Number(txId));
-              if (found) { const r = this.core.restoreTxInState(draft, found); this._replaceDraft(draft, r.state || r); }
-            } else draft.transactions = prev;
-          });
+          // 精准撤销：只把本次被删的流水补回（restoreTxInState 自带 uid 去重与撞号重分配），不影响撤销期间新增的其他流水
+          for (const item of prevItems) {
+            const snap = JSON.parse(JSON.stringify(item));
+            await this._mutateLedger((draft) => {
+              if (this.core.restoreTxInState) {
+                const r = this.core.restoreTxInState(draft, snap);
+                this._replaceDraft(draft, r.state || r);
+              } else if (!(draft.transactions || []).some((x) => x.uid && x.uid === snap.uid)) {
+                draft.transactions.push(snap);
+              }
+            });
+          }
         },
       });
     },
@@ -1119,9 +1193,21 @@ export function createAppRuntime(deps = {}) {
     },
 
     async deleteRule(id) {
-      const prev = JSON.parse(JSON.stringify((await this.storage.getState()).rules || []));
-      await this._mutateLedger((draft) => { draft.rules = (draft.rules || []).filter((r) => Number(r.id) !== Number(id)); });
-      this.toast('info', '规则已删除', { actionLabel: '撤销', life: 6000, onAction: async () => { await this._mutateLedger((draft) => { draft.rules = prev; }); } });
+      const beforeRules = JSON.parse(JSON.stringify((await this.storage.getState()).rules || []));
+      const removed = beforeRules.filter((r) => (r.uid && String(r.uid) === String(id)) || String(r.id) === String(id));
+      await this._mutateLedger((draft) => { draft.rules = (draft.rules || []).filter((r) => !removed.some((d) => (d.uid && d.uid === r.uid) || (!d.uid && !r.uid && String(d.id) === String(r.id)))); });
+      this.toast('info', '规则已删除', {
+        actionLabel: '撤销', life: 6000,
+        onAction: async () => {
+          await this._mutateLedger((draft) => {
+            draft.rules = draft.rules || [];
+            for (const r of removed) {
+              const exists = draft.rules.some((x) => (r.uid && x.uid === r.uid) || (!r.uid && String(x.id) === String(r.id)));
+              if (!exists) draft.rules.push(JSON.parse(JSON.stringify(r)));
+            }
+          });
+        },
+      });
     },
 
     async markAllAlertsRead() {
@@ -1180,10 +1266,9 @@ export function createAppRuntime(deps = {}) {
     async importPasteItems() {
       const chosen = this.state.pasteItems.filter((x) => x.selected && x.matched);
       if (!chosen.length) { this.toast('info', '请至少勾选一项已匹配的产品'); return false; }
-      const prevSnapshot = JSON.parse(JSON.stringify(await this.storage.getState()));
+      const beforeIds = new Set(((await this.storage.getState()).transactions || []).map((t) => t.uid || String(t.id)));
       this._lastInstrumentsForCore = await this.market.buildInstrumentsForLedger(await this.storage.getState());
       await this._mutateLedger((draft) => {
-        // 先确保 instruments_extra 主档，再逐笔用核心记已确认期初份额（成本按金额，份额取用户填写值）
         for (const item of chosen) {
           const c = item.matched;
           const pk = c.provider_key;
@@ -1196,25 +1281,54 @@ export function createAppRuntime(deps = {}) {
         }
       });
       this._lastInstrumentsForCore = await this.market.buildInstrumentsForLedger(await this.storage.getState());
+      let importedCount = 0, skippedCount = 0;
       for (const item of chosen) {
         const c = item.matched;
-        const sh = Number(item.sharesInput || 0), amt = Number(item.amountInput || 0), nav = Number(item.navInput || c.latest_nav || c.wanshou || 0);
-        const effAmount = amt > 0 ? amt : sh * nav;
-        if (effAmount <= 0) continue;
-        await this._mutateLedger((draft) => {
-          const payload = { instrument_id: c.provider_key, side: 'BUY', order_date: todayLocalIso(), amount: effAmount, shares: sh > 0 ? sh : null, nav: nav > 0 ? nav : null, fee: 0, channel_org: item.channelOrg || '默认平台', status: sh > 0 && nav > 0 ? 'confirmed' : 'pending', note: '批量粘贴导入' };
-          const r = this.core.applyTxToState({ ...draft, instruments: this._lastInstrumentsForCore || [] }, payload, { instruments: this._lastInstrumentsForCore || [] });
-          if (r && r.state) this._replaceDraft(draft, r.state);
-        });
+        const isIncome = c.unit_kind === 'income' || c.asset_type === 'money_fund';
+        const sh = Number(item.sharesInput || 0), amt = Number(item.amountInput || 0);
+        // 货基/万份收益型产品面值 1 元/份，本金取填写金额（或份额×1 面值）；严禁把万份收益 wanshou 当成单位净值折算本金
+        const navRaw = isIncome ? 1.0 : Number(item.navInput || c.latest_nav || 0);
+        const effAmount = amt > 0 ? amt : (isIncome && sh > 0 ? sh : sh * navRaw);
+        if (!(effAmount > 0)) { skippedCount++; continue; }
+        let okRow = false;
+        try {
+          await this._mutateLedger((draft) => {
+            const payload = {
+              instrument_id: c.provider_key, side: 'BUY', order_date: todayLocalIso(),
+              amount: effAmount, shares: !isIncome && sh > 0 ? sh : null,
+              nav: !isIncome && navRaw > 0 ? navRaw : null, fee: 0,
+              channel_org: item.channelOrg || '默认平台', status: isIncome || (sh > 0 && navRaw > 0) ? 'confirmed' : 'pending',
+              note: '批量粘贴导入',
+            };
+            const r = this.core.applyTxToState({ ...draft }, payload, { instruments: this._lastInstrumentsForCore || [] });
+            if (r && r.state) { this._replaceDraft(draft, r.state); okRow = true; }
+          });
+        } catch (e) { okRow = false; }
+        if (okRow) importedCount++; else skippedCount++;
       }
       this.state.pasteItems = [];
       this.state.pasteText = '';
-      this.toast('ok', `已导入 ${chosen.length} 笔持仓`, { actionLabel: '撤销全部', life: 10000, onAction: async () => { await this._replaceAllState(prevSnapshot); } });
-      return true;
+      if (importedCount) {
+        const afterTx = (await this.storage.getState()).transactions || [];
+        const addedKeys = afterTx.filter((t) => !beforeIds.has(t.uid || String(t.id))).map((t) => t.uid || String(t.id));
+        this.toast(skippedCount ? 'info' : 'ok', `已导入 ${importedCount} 笔持仓${skippedCount ? `，跳过 ${skippedCount} 笔（缺本金或信息不足）` : ''}`, {
+          actionLabel: '撤销本次导入', life: 10000,
+          onAction: async () => {
+            // 仅删除本次导入新增的流水，不覆盖导入后用户新增的其它记录
+            const keySet = new Set(addedKeys);
+            await this._mutateLedger((draft) => {
+              draft.transactions = (draft.transactions || []).filter((t) => !keySet.has(t.uid || String(t.id)));
+            });
+          },
+        });
+      } else {
+        this.toast('error', '未导入任何持仓：请填写本金金额或有效份额净值');
+      }
+      return importedCount > 0;
     },
 
     async importCsvText(csvText, channelOrg) {
-      const prev = JSON.parse(JSON.stringify(await this.storage.getState()));
+      const beforeIds = new Set(((await this.storage.getState()).transactions || []).map((t) => t.uid || String(t.id)));
       const text = String(csvText || '').trim();
       if (!text) throw new Error('CSV 内容为空');
       const lines = text.split(/\r?\n/).filter((l) => l.trim());
@@ -1249,9 +1363,11 @@ export function createAppRuntime(deps = {}) {
           const extRef = pick(r, ['external_ref', '流水号', 'ref']) || '';
           if (!code) throw new Error('缺少代码');
           // 搜索定位 canonical provider_key
-          const found = await this.market.search(code, { limit: 3 });
-          const cand = (found.items || []).find((x) => String(x.code_label).toLowerCase() === code.toLowerCase()) || (found.items || [])[0];
-          const pk = cand ? cand.provider_key : (`fund:${code}`);
+          const found = await this.market.search(code, { limit: 5 });
+          // 仅接受精确代码匹配，绝不拿模糊首条候选猜产品身份
+          const cand = (found.items || []).find((x) => String(x.code_label || '').toLowerCase() === code.toLowerCase() || String(x.provider_key || '').toLowerCase() === code.toLowerCase() || String(x.share_code || '').toLowerCase() === code.toLowerCase());
+          if (!cand) throw new Error('未精确匹配到代码 ' + code + '，请核对代码或在界面手动添加');
+          const pk = cand.provider_key;
           await this._mutateLedger((draft) => {
             if (!pk.startsWith('fund:') && !(draft.instruments_extra || []).some((x) => x.provider_key === pk)) {
               draft.instruments_extra = draft.instruments_extra || [];
@@ -1266,19 +1382,35 @@ export function createAppRuntime(deps = {}) {
           okCount++;
         } catch (e) { errCount++; }
       }
-      this.toast(okCount ? 'ok' : 'info', `CSV 导入完成：成功 ${okCount} 笔，跳过/失败 ${errCount} 笔`, {
-        actionLabel: '撤销本次导入', life: 10000,
-        onAction: async () => { await this._replaceAllState(prev); await this.loadAll({ silent: true }); },
-      });
+      const afterTx = (await this.storage.getState()).transactions || [];
+      const addedKeys = afterTx.filter((t) => !beforeIds.has(t.uid || String(t.id))).map((t) => t.uid || String(t.id));
+      const opts = { actionLabel: addedKeys.length ? '撤销本次导入' : '', life: addedKeys.length ? 10000 : 4000 };
+      if (addedKeys.length) {
+        opts.onAction = async () => {
+          const keySet = new Set(addedKeys);
+          await this._mutateLedger((draft) => { draft.transactions = (draft.transactions || []).filter((t) => !keySet.has(t.uid || String(t.id))); });
+          await this.loadAll({ silent: true });
+        };
+      }
+      this.toast(okCount ? 'ok' : 'info', `CSV 导入完成：成功 ${okCount} 笔，跳过/失败 ${errCount} 笔`, opts);
       return { imported: okCount, errors: errCount };
     },
 
     // ---------------- 备份口令、#np_pack 导入、恢复与撤销（无刷新！） ----------------
     async _buildBackupPayload() {
       const raw = await this.storage.getState();
-      // 清理内部同步字段，避免口令膨胀
-      const cleanLocal = JSON.parse(JSON.stringify(raw, (k, v) => (k === '_field_hlc' || k === '_tombstones' || k === '_applied_op_ids') ? undefined : v));
+      // 用 exportLegacyShape 仅导出业务字段，彻底剥离 _sync_meta（含已删除实体历史值）、_field_hlc、_tombstones 等同步内部数据
+      const cleanLocal = this._stLib && typeof this._stLib.exportLegacyShape === 'function'
+        ? this._stLib.exportLegacyShape(raw)
+        : JSON.parse(JSON.stringify(raw, (k, v) => (k.startsWith('_') ? undefined : v)));
       return { app: 'NavPulseLocal', exported_at: new Date().toISOString(), local: cleanLocal };
+    },
+
+    _assertValidBackupPayload(payload) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('备份内容不是有效的账本对象');
+      const loc = payload.local && typeof payload.local === 'object' ? payload.local : payload;
+      if (!Array.isArray(loc.transactions)) throw new Error('备份内容缺少流水列表（transactions），拒绝恢复以防清空账本');
+      return loc.transactions.length;
     },
 
     openTokenModal(tab = 'export') {
@@ -1320,29 +1452,52 @@ export function createAppRuntime(deps = {}) {
     async previewTokenNow() {
       this.state.tokenBox.busy = true;
       try {
-        const r = await decodeLedgerToken(this.state.tokenBox.input, this.state.tokenBox.password);
+        const inputSnapshot = this.state.tokenBox.input, pwSnapshot = this.state.tokenBox.password;
+        const r = await decodeLedgerToken(inputSnapshot, pwSnapshot);
+        this._assertValidBackupPayload(r.payload);
         this.state.tokenBox.preview = r.summary;
         this.state.tokenBox._decodedPayload = r.payload;
+        this.state.tokenBox._decodedInput = inputSnapshot;
+        this.state.tokenBox._decodedPw = pwSnapshot;
         this.state.tokenBox.message = '解析成功，请核对流水笔数无误后再确认恢复';
       } catch (e) {
         this.state.tokenBox.preview = null;
+        this.state.tokenBox._decodedPayload = null;
+        this.state.tokenBox._decodedInput = null;
         this.state.tokenBox.message = '';
         this.toast('error', e.message || String(e));
       } finally { this.state.tokenBox.busy = false; }
     },
 
     async applyTokenNow() {
-      if (!this.state.tokenBox._decodedPayload) { await this.previewTokenNow(); return false; }
+      // 输入框或密码在预览后被改动时，绝不拿旧预览载荷恢复，强制按当前输入重新解析
+      if (!this.state.tokenBox._decodedPayload || this.state.tokenBox._decodedInput !== this.state.tokenBox.input || this.state.tokenBox._decodedPw !== this.state.tokenBox.password) {
+        await this.previewTokenNow();
+        if (!this.state.tokenBox._decodedPayload) return false;
+      }
+      this._assertValidBackupPayload(this.state.tokenBox._decodedPayload);
       const prevPayload = await this._buildBackupPayload();
       this.state.tokenBox.busy = true;
       try {
         await this._replaceAllState(this.state.tokenBox._decodedPayload);
         await this.loadAll({ silent: true });
-        this.state.tokenBox.input = ''; this.state.tokenBox.preview = null; this.state.tokenBox._decodedPayload = null;
+        const revAfter = Number((await this.storage.getState())._rev || 0);
+        this.state.tokenBox.input = ''; this.state.tokenBox.preview = null; this.state.tokenBox._decodedPayload = null; this.state.tokenBox._decodedInput = null;
         this.closeModal(true);
         this.toast('ok', `已恢复账本（共 ${(await this.storage.getState()).transactions?.length || 0} 笔流水）`, {
           actionLabel: '撤销恢复', life: 10000,
-          onAction: async () => { await this._replaceAllState(prevPayload); await this.loadAll({ silent: true }); },
+          onAction: async () => {
+            const curRev = Number((await this.storage.getState())._rev || 0);
+            if (curRev !== revAfter) {
+              this.dangerConfirm('恢复后又有了新的改动', '撤销整库恢复会回到恢复前的旧快照，覆盖恢复后你新做的改动。确定继续吗？', '确认覆盖回滚', async () => {
+                await this._replaceAllState(prevPayload);
+                await this.loadAll({ silent: true });
+              });
+              return;
+            }
+            await this._replaceAllState(prevPayload);
+            await this.loadAll({ silent: true });
+          },
         });
         return true;
       } catch (e) { this.toast('error', '恢复失败：' + (e.message || e)); return false; }
@@ -1350,10 +1505,27 @@ export function createAppRuntime(deps = {}) {
     },
 
     async importBackupObject(payload) {
+      this._assertValidBackupPayload(payload);
       const prevPayload = await this._buildBackupPayload();
       await this._replaceAllState(payload);
       await this.loadAll({ silent: true });
-      this.toast('ok', '已导入备份账本', { actionLabel: '撤销导入', life: 10000, onAction: async () => { await this._replaceAllState(prevPayload); await this.loadAll({ silent: true }); } });
+      const revAfter = Number((await this.storage.getState())._rev || 0);
+      this.toast('ok', '已导入备份账本', {
+        actionLabel: '撤销导入', life: 10000,
+        onAction: async () => {
+          const curRev = Number((await this.storage.getState())._rev || 0);
+          if (curRev !== revAfter) {
+            this.dangerConfirm('导入后又有了新的改动', '撤销整库导入会覆盖导入后新做的改动，确定继续吗？', '确认覆盖回滚', async () => {
+              await this._replaceAllState(prevPayload);
+              await this.loadAll({ silent: true });
+            });
+            return;
+          }
+          await this._replaceAllState(prevPayload);
+          await this.loadAll({ silent: true });
+        },
+      });
+      return true;
     },
 
     async downloadBackupJson() {
@@ -1369,24 +1541,41 @@ export function createAppRuntime(deps = {}) {
 
     async _processHashImports() {
       if (typeof location === 'undefined' || typeof history === 'undefined') return;
-      // 1. 设备配对链接 #np_pair=
+      // 链接参数只触发预览确认，绝不静默改写账本或把本地账本同步到陌生空间（先移除 hash 防止刷新重复弹窗）
       const pairParam = extractFragmentParam(location.hash, 'np_pair');
       if (pairParam) {
-        const full = location.hash;
         try { history.replaceState(null, '', location.pathname + location.search + '#/today'); } catch (e) {}
         try {
-          await this.joinSyncWithPairText('#np_pair=' + pairParam);
+          const b = decodePairBundle('#np_pair=' + pairParam);
+          const curCount = ((await this.storage.getState()).transactions || []).length;
+          this.dangerConfirm(
+            '加入这份设备配对吗？',
+            `目标同步空间 ${String(b.vault_id || '').slice(0, 8)}…（来源设备：${b.deviceLabel || '新设备'}）。本机当前已有 ${curCount} 笔流水，加入后本机与云端账本将做端到端加密合并（各自独有的流水都会保留），之后任一端的记账改动会同步到该空间所有设备。若这不是你本人刚刚生成并发来的配对链接，请点取消。`,
+            '确认加入同步',
+            async () => {
+              const ok = await this.joinSyncWithPairText('#np_pair=' + pairParam);
+              if (!ok) throw new Error('配对未完成，请核对网络连接或重新生成配对码');
+            },
+          );
         } catch (e) { this.toast('error', e.message || String(e), { life: 8000 }); }
         return;
       }
-      // 2. 一键导入包 #np_pack=
       const packParam = extractFragmentParam(location.hash, 'np_pack');
       if (packParam) {
         try { history.replaceState(null, '', location.pathname + location.search + '#/today'); } catch (e) {}
         try {
           const pack = await decodeFragmentPack('#np_pack=' + packParam);
-          await this.importBackupObject(pack);
-          this.go('today');
+          const n = this._assertValidBackupPayload(pack);
+          const curCount = ((await this.storage.getState()).transactions || []).length;
+          this.dangerConfirm(
+            '用这个导入包替换本机账本吗？',
+            `导入包内包含 ${n} 笔流水；本机当前有 ${curCount} 笔流水。确认后本机账本将替换为导入包内容（完成后可通过提示条上的「撤销导入」按钮回滚）。若这不是你本人刚导出的备份包，请点取消。`,
+            '确认导入并替换',
+            async () => {
+              await this.importBackupObject(pack);
+              this.go('today');
+            },
+          );
         } catch (e) { this.toast('error', '导入包解析失败：' + (e.message || e), { life: 8000 }); }
       }
     },
@@ -1395,6 +1584,119 @@ export function createAppRuntime(deps = {}) {
     async _importAesKeyFromB64(b64) {
       const raw = b64UrlToBytes(b64);
       return globalThis.crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+    },
+
+    async _importEntityHmacKey(b64) {
+      const raw = b64UrlToBytes(b64);
+      return globalThis.crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    },
+
+    // 设备端包装密钥（不可导出 CryptoKey 存于 IndexedDB，支持结构化克隆），用于把 DEK/deviceToken 密封后落盘，
+    // 避免同步配置 KV 中以可逆明文形式存放密钥与凭证（口令信封 keyEnvelope 仍用于跨端口令恢复）。
+    async _getDeviceWrapKey() {
+      if (this._deviceWrapKey) return this._deviceWrapKey;
+      // 注意：部分浏览器（实测 Edge）对嵌在普通对象里的 CryptoKey structuredClone 后句柄解密报 OperationError。
+      // 因此在 IDB 只持久化 32 字节随机种子字符串，通过 SHA-256 域分离哈希确定性派生不可导出 AES-GCM 密钥。
+      const kvKey = 'device_wrap_seed_v2';
+      let seedB64 = await this.storage.getKV(kvKey);
+      if (!seedB64 || typeof seedB64 !== 'string' || b64UrlToBytes(seedB64).length !== 32) {
+        seedB64 = bytesToB64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+        await this.storage.setKV(kvKey, seedB64);
+      }
+      const seed = b64UrlToBytes(seedB64);
+      const tag = new TextEncoder().encode(':device-wrap-aes256-v2');
+      const all = new Uint8Array(seed.length + tag.length);
+      all.set(seed, 0); all.set(tag, seed.length);
+      const keyBytes = await globalThis.crypto.subtle.digest('SHA-256', all);
+      const k = await globalThis.crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+      this._deviceWrapKey = k;
+      return k;
+    },
+
+    async _sealSyncCreds(c) {
+      if (!c) return null;
+      const wrapKey = await this._getDeviceWrapKey();
+      const plain = new TextEncoder().encode(JSON.stringify({
+        dekB64: c.dekB64 || '', deviceToken: c.deviceToken || '', entityHmacKeyB64: c.entityHmacKeyB64 || '',
+      }));
+      const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+      const ct = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrapKey, plain);
+      return {
+        v: 2, endpoint: c.endpoint, vaultId: c.vaultId, deviceId: c.deviceId, deviceLabel: c.deviceLabel || '',
+        keyEnvelope: c.keyEnvelope || null, lastSyncAt: c.lastSyncAt || '',
+        secretEnc: { iv: bytesToB64Url(iv), ct: bytesToB64Url(new Uint8Array(ct)) },
+      };
+    },
+
+    async _openSyncCreds(rec) {
+      if (!rec || typeof rec !== 'object') return rec;
+      if (rec.secretEnc && rec.secretEnc.iv && rec.secretEnc.ct) {
+        try {
+          const wrapKey = await this._getDeviceWrapKey();
+          const pt = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64UrlToBytes(rec.secretEnc.iv) }, wrapKey, b64UrlToBytes(rec.secretEnc.ct));
+          const inner = JSON.parse(new TextDecoder().decode(pt));
+          return Object.assign({}, rec, inner);
+        } catch (e) {
+          return Object.assign({}, rec, { dekB64: '', deviceToken: '' });
+        }
+      }
+      return Object.assign({}, rec); // 兼容升级前明文记录，下次 _persistSyncCreds 会自动改写为密封信封
+    },
+
+    async _persistSyncCreds() {
+      if (!this.storage) return;
+      if (!this.syncCreds) { await this.storage.setKV('sync_v2_creds', null); return; }
+      await this.storage.setKV('sync_v2_creds', await this._sealSyncCreds(this.syncCreds));
+    },
+
+    async _migrateLegacySyncKvForVault(vaultId) {
+      const flag = 'sync_scoped_kv_migrated_' + String(vaultId);
+      if (await this.storage.getKV(flag)) return;
+      const suf = ':v2:' + vaultId;
+      for (const base of ['sync_last_seq', 'sync_shadow', 'sync_last_hlc']) {
+        const scopedVal = await this.storage.getKV(base + suf);
+        const legacyVal = await this.storage.getKV(base);
+        if (scopedVal === undefined && legacyVal !== undefined && legacyVal !== null) {
+          await this.storage.setKV(base + suf, legacyVal);
+        }
+        await this.storage.setKV(base, base === 'sync_last_seq' ? 0 : null);
+      }
+      await this.storage.setKV(flag, true);
+    },
+
+    // 切换/关闭同步空间时清理旧空间的引擎定时器、outbox、CRDT 内部时钟/墓碑与游标，避免串空间污染；本地账本业务数据完整保留
+    async _resetSyncStateForVaultSwitch() {
+      // 旧空间尚有未上传操作时先尽力推送一次（5s 超时保护），随后关闭旧引擎并清空 outbox 防止发往新空间
+      if (this.syncEngine && this.syncCreds && typeof this.syncEngine.syncOnce === 'function') {
+        try { await Promise.race([this.syncEngine.syncOnce({ silent: true }), new Promise((r) => setTimeout(r, 5000))]); } catch (e) {}
+      }
+      if (this.syncEngine) {
+        try { if (typeof this.syncEngine.close === 'function') this.syncEngine.close(); else if (typeof this.syncEngine.stop === 'function') this.syncEngine.stop(); } catch (e) {}
+      }
+      try {
+        const obs = await this.storage.getOutbox();
+        if (obs && obs.length && this.storage.ackOutbox) await this.storage.ackOutbox(obs.map((o) => o.op_id));
+      } catch (e) {}
+      const oldVid = this.syncCreds && this.syncCreds.vaultId;
+      if (oldVid) {
+        const suf = ':v2:' + oldVid;
+        for (const base of ['sync_last_seq', 'sync_shadow', 'sync_last_hlc']) {
+          try { await this.storage.setKV(base + suf, base === 'sync_last_seq' ? 0 : null); } catch (e) {}
+        }
+      }
+      await this.storage.transact((draft) => {
+        draft._sync_meta = {};
+        draft._tombstones = {};
+        draft._applied_op_ids = [];
+        draft._sync_conflicts = [];
+      });
+      this.syncEngine = null;
+      this.dekKey = null;
+      this.entityHmacKey = null;
+      this.syncCreds = null;
+      await this._persistSyncCreds();
+      this.state.sync.enabled = false;
+      this.state.sync.vaultId = '';
     },
 
     async _exportAesKeyToB64(key) {
@@ -1412,6 +1714,9 @@ export function createAppRuntime(deps = {}) {
       const sc = await this._getSyncCrypto();
       if (!sc.createSyncEngine) throw new Error('同步客户端引擎模块不可用');
       const self = this;
+      if (!this.entityHmacKey && this.syncCreds.entityHmacKeyB64) {
+        this.entityHmacKey = await this._importEntityHmacKey(this.syncCreds.entityHmacKeyB64);
+      }
       let lastAppliedSeq = -1;
       let refreshTimer = null;
       const engine = sc.createSyncEngine({
@@ -1419,14 +1724,30 @@ export function createAppRuntime(deps = {}) {
         fetchImpl: (input, init) => fetch(input, init),
         endpoint: this.syncCreds.endpoint,
         vaultId: this.syncCreds.vaultId,
+        entityHmacKey: this.entityHmacKey || undefined,
         getDEK: () => self.dekKey,
         getDeviceAuth: () => (self.syncCreds ? self.syncCreds.deviceToken : ''),
         deviceId: self.syncCreds.deviceId,
         onStatus: (st) => {
-          self.state.sync.statusText = (st && st.message) || (st && st.ok ? '已同步' : '');
-          if (st && st.error) self.state.sync.error = st.error;
+          if (!st) return;
+          if (st.syncing) {
+            self.state.sync.statusText = '正在同步…';
+          } else if (st.errorMessage || st.error || st.ok === false) {
+            self.state.sync.error = st.errorMessage || st.error || '同步未完成';
+            self.state.sync.statusText = '同步异常：' + self.state.sync.error;
+          } else if (st.ok) {
+            self.state.sync.error = '';
+            self.state.sync.statusText = st.last_sync_at ? '自动同步已开启' : (self.state.sync.statusText || '自动同步已开启');
+          }
+          // 设备授权被吊销：停止自动重试并明确告知，不清空本地账本
+          if ((st.unauthorized || st.authorized === false) && !self._syncUnauthHandled) {
+            self._syncUnauthHandled = true;
+            self.disableSyncHere({ silent: true, statusText: '设备授权已失效或被移除，已暂停自动同步（本机账本完整保留），请重新配对' }).catch(() => {});
+            self.toast('error', '同步设备授权已失效，请在「我的」重新配对', { life: 8000 });
+            return;
+          }
           // 引擎后台/自动同步拉取远端新操作落库后，自动刷新视图（不刷新页面）
-          if (st && !st.syncing && st.ok && typeof st.last_seq === 'number') {
+          if (!st.syncing && st.ok && typeof st.last_seq === 'number') {
             if (lastAppliedSeq === -1) { lastAppliedSeq = st.last_seq; return; }
             if (st.last_seq > lastAppliedSeq) {
               lastAppliedSeq = st.last_seq;
@@ -1447,21 +1768,22 @@ export function createAppRuntime(deps = {}) {
     async _refreshSyncStatusFields() {
       const s = this.state.sync;
       s.busy = false;
-      if (this.storage) {
-        try {
-          const cur = await this.storage.getKV('sync_v2_creds');
-          s.lastSyncAt = (cur && cur.lastSyncAt) || s.lastSyncAt || '';
-          if (this.syncEngine && this.syncEngine.getStatus) {
-            const st = this.syncEngine.getStatus();
-            if (st) {
-              s.statusText = st.lastError ? `同步异常：${st.lastError}` : (st.lastSyncAt ? '自动同步已开启' : s.statusText);
-              s.error = st.lastError || '';
-              s.conflicts = st.conflicts || [];
-              s.conflictsCount = (st.conflicts || []).length;
-            }
+      try {
+        if (this.storage && this.syncCreds) {
+          s.lastSyncAt = this.syncCreds.lastSyncAt || s.lastSyncAt || '';
+        }
+        if (this.syncEngine && this.syncEngine.getStatus) {
+          const st = this.syncEngine.getStatus();
+          const errText = st && (st.errorMessage || st.error);
+          const okTime = st && (st.last_sync_at || st.lastSyncAt);
+          if (errText) {
+            s.statusText = `同步异常：${errText}`;
+            s.error = errText;
+          } else if (st && st.ok) {
+            s.statusText = okTime || s.lastSyncAt ? '自动同步已开启' : s.statusText;
           }
-        } catch (e) {}
-      }
+        }
+      } catch (e) {}
       try {
         const ls = await this.storage.getState();
         s.conflicts = ls._sync_conflicts || [];
@@ -1488,14 +1810,17 @@ export function createAppRuntime(deps = {}) {
         const wrapped = await sc.wrapDEK(dekKey, passphrase);
         const dekB64 = await this._exportAesKeyToB64(dekKey);
 
+        if (this.syncCreds || this.syncEngine) await this._resetSyncStateForVaultSwitch();
+        const entityHmacKeyB64 = bytesToB64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+        this.entityHmacKey = await this._importEntityHmacKey(entityHmacKeyB64);
         this.syncCreds = {
           endpoint, vaultId: j.vault_id, deviceId: j.device_id, deviceToken: j.device_token,
-          deviceLabel: deviceLabel || '我的主设备', dekB64, keyEnvelope: wrapped, lastSyncAt: '',
+          deviceLabel: deviceLabel || '我的主设备', dekB64, keyEnvelope: wrapped, lastSyncAt: '', entityHmacKeyB64,
         };
         // 同步 client engine 需要持久化的本地 deviceId 与服务端 deviceId 对齐：使用服务端下发的 device_id 作为设备身份，避免混淆
         this.deviceId = j.device_id;
         await this.storage.setKV('sync_device_id', this.deviceId);
-        await this.storage.setKV('sync_v2_creds', this.syncCreds);
+        await this._persistSyncCreds();
         this.dekKey = dekKey;
         this.state.sync.vaultId = j.vault_id;
         this.state.sync.deviceId = j.device_id;
@@ -1505,8 +1830,7 @@ export function createAppRuntime(deps = {}) {
 
         await this._startSyncEngine();
 
-        // 首次全量上传前，把本地现有账本生成初始操作写入 outbox
-        await this._bootstrapOutboxFromCurrentState(passphrase, sc);
+        // 初始上传统一交由引擎在首轮 syncOnce 内基于空 sync_shadow 生成 put（自动在真实 draft 上分配并持久化 uid），避免双套初始化重复入队
         const firstSync = await this.syncNow({ silent: false });
         if (firstSync && firstSync.ok === false) throw new Error('首次上传未成功：' + (firstSync.error || firstSync.message || '网络异常'));
         this.toast('ok', '已开启端到端加密自动同步！请在其他设备用「配对码/配对链接」加入（不要在新设备先建一个空同步）', { life: 7000 });
@@ -1515,14 +1839,6 @@ export function createAppRuntime(deps = {}) {
         this.toast('error', '开启同步失败：' + (e.message || e));
         return false;
       } finally { this.state.sync.busy = false; }
-    },
-
-    async _bootstrapOutboxFromCurrentState(passphrase, sc) {
-      // 用 bootstrapFromLegacyState 若 Qoder 已导出，否则用 diffLocalChanges 空->当前状态生成 put 操作
-      const cur = await this.storage.getState();
-      const clean = JSON.parse(JSON.stringify(cur, (k, v) => (k === '_field_hlc' || k === '_tombstones' || k === '_applied_op_ids') ? undefined : v));
-      const { ops } = diffLocalChanges({ transactions: [], accounts: [], instruments_extra: [], balances: [], rules: [], quotas: [], watchlist: [], custom_navs: {}, custom_incomes: {}, meta_overrides: {} }, ensureEntityUidsCopy(clean), { deviceId: this.deviceId });
-      if (ops.length && this.storage.appendOutbox) await this.storage.appendOutbox(ops);
     },
 
     async createPairBundleForAnotherDevice() {
@@ -1540,7 +1856,7 @@ export function createAppRuntime(deps = {}) {
         const bundle = { v: 2, endpoint: this.syncCreds.endpoint, vault_id: this.syncCreds.vaultId, device_id: j.device_id, device_token: j.device_token, dek: dekB64, deviceLabel: j.device_label || '新设备' };
         const tokenText = encodePairBundle(bundle);
         const url = (typeof location !== 'undefined' ? location.origin + location.pathname : '') + '#np_pair=' + tokenText;
-        return { text: tokenText, url, note: '配对码等同于这台账本的钥匙，请只发给你本人或家人的微信，不要发到公开群。链接打开会自动完成配对。' };
+        return { text: tokenText, url, note: '配对码等同于这台账本的钥匙，请只发给你本人或家人的微信，不要发到公开群。链接打开后会先展示确认说明，经本人确认才会加入配对。' };
       } catch (e) {
         this.toast('error', '生成配对码失败：' + (e.message || e));
         return null;
@@ -1558,25 +1874,54 @@ export function createAppRuntime(deps = {}) {
         if (headR.status === 401 || headR.status === 403) throw new Error('该配对凭证已失效或被主设备移除，请重新生成配对码');
         if (!headR.ok) throw new Error('连接同步服务失败 HTTP ' + headR.status);
 
-        // 首次加入：先清掉本地空库或合并本地已有账本（本地若已有同名流水通过 uid 合并去重，不盲目清空）
-        const prevPayload = await this._buildBackupPayload();
-        const creds = { endpoint, vaultId: b.vault_id, deviceId: b.device_id, deviceToken: b.device_token, deviceLabel: b.deviceLabel || '配对设备', dekB64: b.dek, lastSyncAt: '' };
+        // 切换到不同空间前清理旧空间的游标/outbox/CRDT 时钟；本地既有业务流水保留并通过引擎首轮 shadow diff 合并上传
+        const prevCreds = this.syncCreds ? Object.assign({}, this.syncCreds) : null;
+        const sameVault = prevCreds && prevCreds.vaultId === b.vault_id;
+        if (sameVault && this.syncEngine) {
+          try { this.syncEngine.close(); } catch (e) {}
+          this.syncEngine = null;
+        } else if (this.syncCreds || this.syncEngine) {
+          await this._resetSyncStateForVaultSwitch();
+        }
+
+        const entityHmacKeyB64 = bytesToB64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+        const creds = { endpoint, vaultId: b.vault_id, deviceId: b.device_id, deviceToken: b.device_token, deviceLabel: b.deviceLabel || '配对设备', dekB64: b.dek, lastSyncAt: '', entityHmacKeyB64 };
         this.syncCreds = creds;
         this.dekKey = dekKey;
+        this.entityHmacKey = await this._importEntityHmacKey(entityHmacKeyB64);
         this.deviceId = b.device_id;
         await this.storage.setKV('sync_device_id', this.deviceId);
-        await this.storage.setKV('sync_v2_creds', creds);
+        await this._persistSyncCreds();
         this.state.sync.enabled = true;
         this.state.sync.vaultId = b.vault_id;
         this.state.sync.deviceId = b.device_id;
         this.state.sync.endpoint = endpoint;
+        this.state.sync.error = '';
 
-        await this._startSyncEngine();
-        // 引擎首轮同步会基于空 sync_shadow 自动把本地既有流水生成 put 合并上传，与远端拉取操作 CRDT 收敛（双方独有流水均保留）
-        await this.syncNow({ silent: false });
-        await this.loadAll({ silent: true });
-        this.toast('ok', '已成功加入多端同步！之后任意一端记账会自动同步到其他端');
-        return true;
+        try {
+          await this._startSyncEngine();
+          // 引擎首轮同步基于空 sync_shadow 自动把本地既有流水生成 put 合并上传，与远端拉取操作 CRDT 收敛
+          const joinSync = await this.syncNow({ silent: true });
+          if (!joinSync || joinSync.ok === false) throw new Error((joinSync && (joinSync.error || joinSync.message)) || '首次同步未完成');
+          await this.loadAll({ silent: true });
+          this.toast('ok', '已成功加入多端同步！之后任意一端记账会自动同步到其他端');
+          return true;
+        } catch (joinErr) {
+          // 首次同步失败不虚报成功：恢复原空间或干净关闭本次失败配对
+          try { await this._resetSyncStateForVaultSwitch(); } catch (e) {}
+          if (prevCreds && !sameVault) {
+            this.syncCreds = prevCreds;
+            await this._persistSyncCreds();
+            this.dekKey = await this._importAesKeyFromB64(prevCreds.dekB64);
+            this.state.sync.enabled = true;
+            this.state.sync.vaultId = prevCreds.vaultId;
+            await this._startSyncEngine();
+          } else {
+            this.state.sync.enabled = false;
+            this.state.sync.vaultId = '';
+          }
+          throw joinErr;
+        }
       } catch (e) {
         this.toast('error', '加入同步失败：' + (e.message || e), { life: 8000 });
         return false;
@@ -1589,11 +1934,19 @@ export function createAppRuntime(deps = {}) {
       try {
         const r = await this.syncEngine.syncOnce({ silent });
         const st = this.syncEngine.getStatus ? this.syncEngine.getStatus() : {};
-        if (this.syncCreds) {
-          this.syncCreds.lastSyncAt = (st && st.lastSyncAt) || new Date().toISOString();
-          await this.storage.setKV('sync_v2_creds', this.syncCreds);
+        if (r && r.unauthorized) {
+          await this.disableSyncHere({ silent: true, statusText: '设备授权已失效或被移除，已暂停自动同步（本机账本完整保留），请重新配对' });
+          if (!silent) this.toast('error', '设备授权已失效，请重新配对');
+          return r;
         }
-        this.state.sync.lastSyncAt = this.syncCreds ? this.syncCreds.lastSyncAt : '';
+        if (this.syncCreds) {
+          if (r && r.ok !== false) {
+            this.syncCreds.lastSyncAt = (st && (st.last_sync_at || st.lastSyncAt)) || new Date().toISOString();
+          }
+          await this._persistSyncCreds();
+        }
+        this.state.sync.lastSyncAt = this.syncCreds ? (this.syncCreds.lastSyncAt || '') : '';
+        this.state.sync.error = r && r.ok === false ? String(r.error || r.message || '同步未完成') : '';
         await this.loadAll({ silent: true });
         await this._refreshSyncStatusFields();
         if (!silent) {
@@ -1602,20 +1955,18 @@ export function createAppRuntime(deps = {}) {
         }
         return r;
       } catch (e) {
+        this.state.sync.error = String((e && e.message) || e);
         if (!silent) this.toast('error', '同步异常：' + (e.message || e));
         return { ok: false, message: String(e.message || e) };
       } finally { this.state.sync.busy = false; }
     },
 
-    async disableSyncHere() {
-      if (this.syncEngine && this.syncEngine.stop) { try { this.syncEngine.stop(); } catch (e) {} }
-      this.syncEngine = null;
-      this.dekKey = null;
-      this.syncCreds = null;
-      try { await this.storage.setKV('sync_v2_creds', null); } catch (e) {}
-      this.state.sync.enabled = false;
-      this.state.sync.statusText = '已在此设备关闭自动同步（本机账本完整保留，其他设备不受影响）';
-      this.toast('ok', this.state.sync.statusText);
+    async disableSyncHere(opts = {}) {
+      await this._resetSyncStateForVaultSwitch();
+      this.state.sync.error = '';
+      this.state.sync.statusText = (opts && opts.statusText) || '已在此设备关闭自动同步（本机账本完整保留，其他设备不受影响）';
+      if (!opts || !opts.silent) this.toast('ok', this.state.sync.statusText);
+      return true;
     },
 
     async resolveSyncConflict(index, choice = 'local') {
@@ -1623,15 +1974,17 @@ export function createAppRuntime(deps = {}) {
       const list = (ls._sync_conflicts || []).slice();
       const c = list[index];
       if (!c) return;
-      // 用一次确定性 put 让胜出版本以最新 HLC 写入所有端
+      // SyncPanel 传入 local / remote（旧键名 incoming 兼容）；引擎 shadow diff 会把最终字段以新 HLC 同步到各端
+      const useRemote = choice === 'remote' || choice === 'incoming';
+      const chosen = useRemote ? (c.incoming || c.remote) : c.local;
       await this._mutateLedger((draft) => {
-        const nextList = (draft._sync_conflicts || []).filter((_, i) => i !== index);
-        draft._sync_conflicts = nextList;
-        const tx = (draft.transactions || []).find((t) => t.uid === c.entity_id);
-        if (tx && c[choice]) {
-          Object.assign(tx, c[choice]);
+        draft._sync_conflicts = (draft._sync_conflicts || []).filter((x) => !(x.entity_id === c.entity_id && x.at === c.at));
+        const tx = (draft.transactions || []).find((t) => t.uid === c.entity_id || t._eid === c.entity_id || String(t.id) === String(c.entity_id));
+        if (tx && chosen) {
+          Object.assign(tx, chosen);
         }
       });
+      if (this.syncEngine && this.syncEngine.notifyLocalChange) this.syncEngine.notifyLocalChange();
       this.toast('ok', '已按你的选择处理该冲突项并同步到各设备');
     },
 
@@ -1645,6 +1998,22 @@ export function createAppRuntime(deps = {}) {
       return outputArray;
     },
 
+    async _getSwRegistrationSafe() {
+      if (typeof navigator === 'undefined' || !navigator.serviceWorker) return null;
+      try {
+        let reg = await navigator.serviceWorker.getRegistration();
+        if (!reg) reg = await navigator.serviceWorker.register('./sw.js');
+        if (!reg || !reg.pushManager) {
+          const readyReg = await Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+          ]);
+          return readyReg || reg;
+        }
+        return reg;
+      } catch (e) { return null; }
+    },
+
     async _refreshPushStatus() {
       const p = this.state.push;
       p.supported = !!(typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
@@ -1652,8 +2021,8 @@ export function createAppRuntime(deps = {}) {
       p.standalone = !!(typeof window !== 'undefined' && (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone));
       if (p.supported) {
         try {
-          const reg = await navigator.serviceWorker.getRegistration();
-          const sub = reg ? await reg.pushManager.getSubscription() : null;
+          const reg = await this._getSwRegistrationSafe();
+          const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
           p.subscribed = !!sub;
         } catch (e) {}
       }
@@ -1668,7 +2037,8 @@ export function createAppRuntime(deps = {}) {
         const perm = await Notification.requestPermission();
         p.permission = perm;
         if (perm !== 'granted') { this.toast('info', '通知权限未授予，可在系统设置里为本网页开启通知'); return false; }
-        const reg = await navigator.serviceWorker.ready;
+        const reg = await this._getSwRegistrationSafe();
+        if (!reg || !reg.pushManager) throw new Error('离线/推送服务（Service Worker）尚未就绪，请联网刷新一次后再试');
         const vapidRes = await fetch(this.market.syncApiBase + '/api/push/vapid-public-key');
         if (!vapidRes.ok) throw new Error('推送服务尚未配置公网 VAPID 公钥');
         const vj = await vapidRes.json();
@@ -1696,7 +2066,7 @@ export function createAppRuntime(deps = {}) {
 
     async unsubscribePushNotifications() {
       try {
-        const reg = await navigator.serviceWorker.getRegistration();
+        const reg = await this._getSwRegistrationSafe();
         const sub = reg ? await reg.pushManager.getSubscription() : null;
         if (sub) {
           try { await fetch(this.market.syncApiBase + '/api/push/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) }); } catch (e) {}
@@ -1709,7 +2079,7 @@ export function createAppRuntime(deps = {}) {
 
     async _syncPushCodesSilent() {
       if (typeof navigator === 'undefined' || !navigator.serviceWorker) return;
-      const reg = await navigator.serviceWorker.getRegistration();
+      const reg = await this._getSwRegistrationSafe();
       const sub = reg ? await reg.pushManager.getSubscription() : null;
       if (!sub) return;
       const codes = (this.state.watchlist || []).map((pk) => {
@@ -1724,7 +2094,7 @@ export function createAppRuntime(deps = {}) {
 
     async sendTestPush() {
       try {
-        const reg = await navigator.serviceWorker.getRegistration();
+        const reg = await this._getSwRegistrationSafe();
         const sub = reg ? await reg.pushManager.getSubscription() : null;
         if (!sub) { this.toast('info', '请先点上方“开启净值更新推送”完成订阅'); return false; }
         const r = await fetch(this.market.syncApiBase + '/api/push/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }) });

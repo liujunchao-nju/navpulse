@@ -78,10 +78,12 @@ export function mergeItemArray(existing, patch) {
   if (existing[4] === 'income' && patch[4] === 'nav' && patch[7] === null && patch[7] !== undefined) {
     out[4] = 'income';
     out[6] = null;
-    if (patch[7] === null) out[7] = existing[7];
   }
   const patchHasValue = patch[6] !== null || patch[7] !== null;
-  if (!patchHasValue && !patch[5] && existing[5]) {
+  const todayBjStr = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const existingFuture = !!(existing[5] && String(existing[5]) > todayBjStr);
+  const dateChanged = !!(patch[5] && existing[5] && String(patch[5]) !== String(existing[5]));
+  if (!patchHasValue && !patch[5] && existing[5] && !existingFuture) {
     // patch has no fresh NAV/wanshou and no date: preserve existing quote fields
     out[4] = existing[4] || patch[4];
     out[5] = existing[5];
@@ -89,11 +91,18 @@ export function mergeItemArray(existing, patch) {
     out[7] = existing[7];
     out[8] = existing[8];
   } else {
-    if (patch[6] === null && patch[4] === 'income') out[6] = null;
-    if (patch[7] === null && existing[4] === 'income' && patch[4] === 'income') out[7] = existing[7];
-    if (patch[8] === null && existing[8] !== null && existing[8] !== undefined) out[8] = existing[8];
+    if (patch[6] === null && out[4] === 'income') out[6] = null;
+    // 收益指标（万份收益 w / 7日年化 y7）只能随同归属日保留；新归属日未披露该字段时必须留空，绝不把昨日指标挂到新日期上
+    if (!dateChanged) {
+      if (patch[7] === null && existing[4] === 'income' && out[4] === 'income') out[7] = existing[7];
+      if (patch[8] === null && existing[8] !== null && existing[8] !== undefined) out[8] = existing[8];
+    }
   }
   if (out[4] === 'income') out[6] = null;
+  // 若合并后仍残留未来节假日预披露日期，清空日期与报价字段以免污染截面 as_of 与选品新鲜度
+  if (out[5] && String(out[5]) > todayBjStr) {
+    out[5] = ''; out[6] = null; out[7] = null; out[8] = null;
+  }
   return out;
 }
 
@@ -236,7 +245,8 @@ export async function enqueueJobs(db, jobs, nowMs = Date.now()) {
       'VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?) ' +
       'ON CONFLICT(id) DO UPDATE SET ' +
       'priority = MIN(col_jobs.priority, excluded.priority), ' +
-      'next_run_at = MIN(col_jobs.next_run_at, excluded.next_run_at), ' +
+      // 已失败重试中的任务保留退避时间，不被重复轮询用 MIN 提前唤醒
+      'next_run_at = CASE WHEN col_jobs.attempts > 0 AND col_jobs.next_run_at > excluded.next_run_at THEN col_jobs.next_run_at ELSE MIN(col_jobs.next_run_at, excluded.next_run_at) END, ' +
       'updated_at = excluded.updated_at',
     ).bind(j.id, j.domain, j.kind, j.payload, j.priority, j.nextRunAt, nowIso));
     await db.batch(stmts);

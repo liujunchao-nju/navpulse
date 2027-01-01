@@ -19,7 +19,7 @@ function call(env, path, opts = {}) {
   return onRequest({ request, env, waitUntil() {} });
 }
 
-test('/shards/* 分发 D1 pub_shards 中的 gzip BLOB、Content-Encoding、ETag/304 与路径安全', async () => {
+test('/shards/* 解压 D1 pub_shards 中的 gzip BLOB 返回纯 JSON、ETag/304 与路径安全', async () => {
   const db = createTestD1();
   ensureShardTable(db);
   const env = { SYNC_DB: db };
@@ -33,11 +33,11 @@ test('/shards/* 分发 D1 pub_shards 中的 gzip BLOB、Content-Encoding、ETag/
 
   const res = await call(env, '/shards/manifest.json');
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('Content-Encoding'), 'gzip');
+  assert.equal(res.headers.get('Content-Encoding'), null, '不应手动输出 Content-Encoding 头以免被 Pages 边缘剥离头后留下裸 gzip');
   assert.equal(res.headers.get('ETag'), `"${sha}"`);
   assert.equal(res.headers.get('Access-Control-Allow-Origin'), '*');
   const buf = Buffer.from(await res.arrayBuffer());
-  assert.equal(buf.compare(gz), 0, '返回的字节与原始 gzip BLOB 完全一致');
+  assert.equal(buf.toString('utf8'), payload, '返回内容应为解压后的 UTF-8 JSON 字符串');
 
   // ETag 命中返回 304
   const notMod = await call(env, '/shards/manifest.json', { headers: { 'If-None-Match': `"${sha}"` } });

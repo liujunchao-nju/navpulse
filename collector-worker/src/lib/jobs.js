@@ -1,4 +1,4 @@
-import { toNum } from './codec.js';
+import { toNum, bjParts } from './codec.js';
 import {
   kvGet, kvSet, kvGetJson, kvSetJson, kvSetBatch, kvGetMany,
   upsertCrossSection, mergeAndSaveCurves, appendPointsToExistingCurves, enqueueJobs,
@@ -31,6 +31,17 @@ async function markSynResolved(db, synReq, nowMs, value = null) {
 
 function simpleJob(domain, kind, idTag, payload, priority, nextRunAt) {
   return { id: `${domain}:${kind}:${idTag}`, domain, kind, payload, priority, nextRunAt };
+}
+
+// 选择归属日 <= 北京今天 的最新有效披露点（节假日预披露未来日保留在曲线中但不作为当前截面最新值）
+function pickEffectiveLast(points, fallbackLast, nowMs) {
+  const todayStr = bjParts(nowMs || Date.now()).dateStr;
+  const arr = Array.isArray(points) ? points : [];
+  for (let i = arr.length - 1; i >= 0; i--) {
+    if (arr[i] && arr[i].date && arr[i].date <= todayStr) return arr[i];
+  }
+  if (fallbackLast && fallbackLast.date && fallbackLast.date <= todayStr) return fallbackLast;
+  return {};
 }
 
 export async function enqueueBootstrap(db, nowMs) {
@@ -124,8 +135,10 @@ export async function processSynCodeRequests(db, nowMs, limit = 8) {
     return { queued: 0, skipped: 0 }; // syn_code_requests not provisioned yet
   }
   const jobs = [];
-  let needsHint = [];
-  for (const r of rows.slice(0, Math.min(limit, 10))) {
+  const needsHint = [];
+  const enqueuedByProvider = {};
+  const batchRows = rows.slice(0, Math.min(limit, 10));
+  for (const r of batchRows) {
     const route = await resolveCodeRoute(db, r.code, r.provider_hint || '');
     if (!route.provider) {
       needsHint.push(r);
@@ -136,9 +149,12 @@ export async function processSynCodeRequests(db, nowMs, limit = 8) {
     if (route.kind === 'icbc_nav') payload = { code: route.code, pageSize: 300, synReq };
     else if (route.kind === 'ccb_curve' || route.kind === 'cmb_curve' || route.kind === 'fund_curve') payload = { code: route.code, full: true, synReq };
     else if (route.kind === 'bocwm_curve') payload = { code: route.code, pages: 3, synReq };
-    else if (route.kind === 'tencent_kline') payload = { secids: [route.secid || route.code], synReq: null };
+    else if (route.kind === 'tencent_kline') payload = { secids: [route.secid || route.code], synReq };
     if (payload) {
       jobs.push(simpleJob(route.domain, route.kind, `syn_${route.code}`, payload, 10, nowMs));
+      const prov = route.provider === 'fund' ? 'fund' : route.provider;
+      if (!enqueuedByProvider[prov]) enqueuedByProvider[prov] = [];
+      enqueuedByProvider[prov].push(route.code);
     }
   }
   for (const r of needsHint) {
@@ -148,6 +164,13 @@ export async function processSynCodeRequests(db, nowMs, limit = 8) {
     } catch { /* ignore */ }
   }
   if (jobs.length) await enqueueJobs(db, jobs, nowMs);
+  // 把成功入队的订阅代码纳入 user_codes:* 持续刷新池，使后续周期任务继续跟踪最新净值
+  for (const [prov, codes] of Object.entries(enqueuedByProvider)) {
+    const key = `user_codes:${prov}`;
+    const prev = await kvGetJson(db, key, []);
+    const merged = Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...codes])).slice(-2000);
+    await kvSetJson(db, key, merged);
+  }
   return { queued: jobs.length, skipped: needsHint.length };
 }
 
@@ -171,18 +194,36 @@ async function handleFundValBatch(payload, ctx) {
   }
   if (Array.isArray(payload.incomeCodes)) for (const c of payload.incomeCodes) ukMap[String(c)] = 'income';
 
+  // FundValuationLast 响应不带基金类型字段：货基的 NAV 其实是万份收益。
+  // 对尚未确认口径（uk 未知）的代码绝不猜测为净值型写入，改派权威曲线任务（pingzhongdata 可判定口径）补齐。
+  const knownCodes = codes.filter((c) => ukMap[c] === 'income' || ukMap[c] === 'nav' || ukMap[c] === 'market');
+  const unknownCodes = codes.filter((c) => !ukMap[c]);
+  if (unknownCodes.length) {
+    const curveJobs = [];
+    for (const c of unknownCodes.slice(0, 30)) {
+      curveJobs.push(simpleJob('fund_em_web', 'fund_curve', `uk_${c}`, { code: c }, 28, nowMs));
+    }
+    if (curveJobs.length) await enqueueJobs(db, curveJobs, nowMs);
+  }
+
   const allItems = [];
-  for (let off = 0; off < codes.length; off += 200) {
-    const batch = codes.slice(off, off + 200);
+  for (let off = 0; off < knownCodes.length; off += 200) {
+    const batch = knownCodes.slice(off, off + 200);
     const url = `${FUND_VAL_LAST_URL}?FCODES=${batch.join(',')}&FIELDS=${FUND_FIELDS}`;
     const payloadJson = await http.requestJson('fund_em', url, {
       timeoutMs: 12000,
       headers: { Referer: 'https://fund.eastmoney.com/' },
     });
     const items = parseFundValuationLast(payloadJson, (c) => ukMap[c]);
-    allItems.push(...items);
+    const todayStr = bjParts(nowMs).dateStr;
+    for (const it of items) {
+      // 截面最新归属日不取未来节假日预披露点（未来预披露点不写入截面，已有截面行保持不变）
+      if (it.nd && it.nd <= todayStr) allItems.push(it);
+    }
   }
-  await upsertCrossSection(db, allItems.map((it) => ({ ...it, st: 'unknown' })), 'funds', nowMs, { mergeExisting: true });
+  if (allItems.length) {
+    await upsertCrossSection(db, allItems.map((it) => ({ ...it, st: 'unknown' })), 'funds', nowMs, { mergeExisting: true });
+  }
   if (payload.appendCurves) {
     const curveUpdates = [];
     for (const it of allItems) {
@@ -214,7 +255,7 @@ async function handleFundCurve(payload, ctx) {
     parsed = { name: parsed.name, ...parseLsjz(lsjzJson) };
   }
   const merged = await mergeAndSaveCurves(db, [{ providerKey: `fund:${code}`, type: parsed.uk, points: parsed.points }], nowMs);
-  const last = parsed.points[parsed.points.length - 1] || {};
+  const last = pickEffectiveLast(parsed.points, parsed.points[parsed.points.length - 1], nowMs);
   await upsertCrossSection(db, [{
     key: `fund:${code}`, code, name: parsed.name || code, uk: parsed.uk,
     nd: last.date || '', nav: parsed.uk === 'income' ? null : (last.unit_nav ?? null),
@@ -321,7 +362,7 @@ async function handleIcbcNav(payload, ctx) {
   });
   const parsed = parseIcbcNavList(data, payload.name || '');
   await mergeAndSaveCurves(db, [{ providerKey: `icbc:${code}`, type: parsed.uk, points: parsed.points }], nowMs);
-  const last = parsed.latest || {};
+  const last = pickEffectiveLast(parsed.points, parsed.latest, nowMs);
   const rec = {
     key: `icbc:${code}`, code, name: parsed.name || code,
     mgr: payload.mgr ? icbcManagerShort(payload.mgr) : (payload.mgrName || ''),
@@ -415,14 +456,17 @@ async function handleCcbCurve(payload, ctx) {
   const uk = hist.uk;
   if (hist.points.length) {
     await mergeAndSaveCurves(db, [{ providerKey: `ccb:${code}`, type: uk, points: hist.points }], nowMs);
-    const last = hist.points[hist.points.length - 1];
-    await upsertCrossSection(db, [{
-      key: `ccb:${code}`, code, name: payload.name || code, uk,
-      nd: last.date, nav: uk === 'income' ? null : last.unit_nav,
-      w: uk === 'income' ? last.wanshou : null, y7: uk === 'income' ? last.yield7d_pct : null, st: 'unknown',
-    }], 'ccb', nowMs, { mergeExisting: true });
+    const last = pickEffectiveLast(hist.points, hist.points[hist.points.length - 1], nowMs);
+    if (last.date) {
+      await upsertCrossSection(db, [{
+        key: `ccb:${code}`, code, name: payload.name || code, uk,
+        nd: last.date, nav: uk === 'income' ? null : last.unit_nav,
+        w: uk === 'income' ? last.wanshou : null, y7: uk === 'income' ? last.yield7d_pct : null, st: 'unknown',
+      }], 'ccb', nowMs, { mergeExisting: true });
+    }
+    await markSynResolved(db, payload.synReq, nowMs);
+    return { code, uk, points: hist.points.length };
   }
-  await markSynResolved(db, payload.synReq, nowMs);
   return { code, uk, points: hist.points.length };
 }
 
@@ -513,7 +557,7 @@ async function handleCmbCurve(payload, ctx) {
 
   if (!parsed.points.length) throw new Error(`cmb curve empty for ${code}`);
   await mergeAndSaveCurves(db, [{ providerKey: `cmb:${code}`, type: parsed.uk, points: parsed.points }], nowMs);
-  const last = parsed.points[parsed.points.length - 1];
+  const last = pickEffectiveLast(parsed.points, parsed.points[parsed.points.length - 1], nowMs);
   await upsertCrossSection(db, [{
     key: `cmb:${code}`, code, name: (item && item.name) || code, mgr: (item && item.mgr) || '',
     uk: parsed.uk, nd: last.date,
@@ -550,7 +594,7 @@ async function handleBocwmCurve(payload, ctx) {
   points.sort((a, b) => (a.date < b.date ? -1 : 1));
   const uk = lastParsed.uk;
   await mergeAndSaveCurves(db, [{ providerKey: `bocwm:${code}`, type: uk, points }], nowMs);
-  const last = points[points.length - 1];
+  const last = pickEffectiveLast(points, points[points.length - 1], nowMs);
   await upsertCrossSection(db, [{
     key: `bocwm:${code}`, code, name: payload.name || code, mgr: '中银理财', uk, nd: last.date,
     nav: uk === 'income' ? null : last.unit_nav,
@@ -637,11 +681,17 @@ async function handleTencentKline(payload, ctx) {
     if (pts.length) {
       await mergeAndSaveCurves(db, [{ providerKey: `tencent:${secid}`, type: 'market', points: pts }], nowMs);
       totalPoints += pts.length;
-      const last = pts[pts.length - 1];
-      await upsertCrossSection(db, [{
-        key: `tencent:${secid}`, code: secid.slice(2), name: secid, uk: 'market', nd: last.date, nav: last.unit_nav, st: 'open',
-      }], 'etfs', nowMs, { mergeExisting: true });
+      const last = pickEffectiveLast(pts, pts[pts.length - 1], nowMs);
+      if (last.date) {
+        await upsertCrossSection(db, [{
+          key: `tencent:${secid}`, code: secid.slice(2), name: secid, uk: 'market', nd: last.date, nav: last.unit_nav, st: 'open',
+        }], 'etfs', nowMs, { mergeExisting: true });
+      }
     }
+  }
+  if (payload.synReq) {
+    await db.prepare('UPDATE syn_code_requests SET resolved_at = ? WHERE code = ? AND provider_hint = ?')
+      .bind(new Date(nowMs).toISOString(), String(payload.synReq.code), String(payload.synReq.provider_hint || '')).run().catch(() => null);
   }
   return { secids, points: totalPoints };
 }
@@ -668,6 +718,15 @@ const HANDLERS = {
   rebuild_search: async (p, ctx) => runRebuildSearch(ctx.db, p, ctx.nowMs, (jobs) => enqueueJobs(ctx.db, jobs, ctx.nowMs)),
   publish_manifest: async (p, ctx) => runPublishManifest(ctx.db, ctx.nowMs),
   export_start: async (p, ctx) => {
+    // 防重入：若已有导出链任务在 col_jobs 中且 export_state 未满 2 小时，不重置进行中的 export_state（除非 force=true）
+    const st = await kvGetJson(ctx.db, 'export_state', null);
+    const startedMs = st ? Number(st.started_at_ms || Date.parse(st.started_at) || 0) : 0;
+    if (!p.force && st && startedMs && (ctx.nowMs - startedMs) < 2 * 3600 * 1000) {
+      const active = await ctx.db.prepare(
+        "SELECT COUNT(*) AS c FROM col_jobs WHERE kind IN ('export_cs_group','export_curves_batch','rebuild_search','publish_manifest')",
+      ).first();
+      if (Number(active && active.c || 0) > 0) return { started: false, reason: 'already_running' };
+    }
     await startExportPlan(ctx.db, ctx.nowMs, (jobs) => enqueueJobs(ctx.db, jobs, ctx.nowMs));
     return { started: true };
   },

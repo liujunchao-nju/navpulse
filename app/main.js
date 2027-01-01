@@ -30,3 +30,15 @@ window.addEventListener('unhandledrejection', (ev) => {
 });
 
 app.mount('#app');
+
+// 尽早注册 Service Worker（相对路径 ./sw.js 自动适配 GitHub Pages 子路径 /navpulse/ 与本地根路径），
+// 保障离线外壳缓存、桌面快捷方式自动升级与 Web Push 订阅通道可用。
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  try {
+    const doReg = () => navigator.serviceWorker.register('./sw.js').catch(() => {});
+    if (document.readyState === 'complete') doReg();
+    else window.addEventListener('load', doReg, { once: true });
+    // 后台懒加载，不阻塞首屏挂载
+    setTimeout(doReg, 1500);
+  } catch (e) {}
+}

@@ -553,23 +553,8 @@ export function computePortfolio(data) {
       priceDateStr = lbs.length ? fromDayNum(Math.max.apply(null, lbs)) : fromDayNum(anchor);
       hasRealPrice = true;
     } else {
-      let gDays = sc.pmDays, gNavs = sc.pmVals;
-      let needMerge = false;
-      const extraNav = new Map();
-      for (const t of tList) {
-        if (!t.nav) continue;
-        const cd = dparse(t.confirm_date);
-        if (cd > anchor) continue;
-        const idx = upperBound(sc.pmDays, cd);
-        if (idx < 0 || sc.pmDays[idx] !== cd) { extraNav.set(cd, Number(t.nav)); needMerge = true; }
-      }
-      if (needMerge) {
-        const merged = new Map(sc.pmDays.map((d, i) => [d, sc.pmVals[i]]));
-        for (const [d, v] of extraNav) merged.set(d, v);
-        gDays = Array.from(merged.keys()).sort((a, b) => a - b);
-        gNavs = gDays.map((d) => merged.get(d));
-      }
-
+      // 估值序列只用产品自身真实行情 sc.pmDays，绝不把交易流水买入净值混作行情点；
+      // 某交易日尚无真实净值点时按当日剩余成本估值，保证 current_price / market_value / floatPnl 三者一致。
       const L = tList.length;
       const txDays = new Array(L), pref = new Array(L + 1);
       const flowByDay = new Map();
@@ -597,9 +582,8 @@ export function computePortfolio(data) {
         const ti = upperBound(txDays, d);
         const sh = ti >= 0 ? pref[ti + 1].shares : 0;
         const cost = ti >= 0 ? pref[ti + 1].cost : 0;
-        const pi = upperBound(gDays, d);
-        const pval = pi >= 0 ? gNavs[pi] : (sh > 0 ? cost / sh : 0);
-        v = sh * pval;
+        const pi = upperBound(sc.pmDays, d);
+        v = pi >= 0 ? sh * sc.pmVals[pi] : cost;
         mvCache.set(d, v);
         return v;
       };

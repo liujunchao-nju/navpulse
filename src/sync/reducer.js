@@ -297,7 +297,80 @@ function materializeKvField(state, type, m) {
   }
 }
 
+// 跨设备各自独立建账时数字 id（如 account id=1、tx id=2）可能撞车但 uid 不同。
+// 这里在元数据层按确定性规则（按 entity_id 排序后首项保留原 id，其余分配最小空闲正整数）去重，
+// 所有副本在同一元数据集合上计算结果完全一致，保证收敛；同时重映射唯一归属的 account_id 引用。
+function dedupeNumericEntityIds(state, touchedTypes) {
+  const store = state._sync_meta || {};
+  const numericTypes = ['account', 'tx', 'balance', 'rule', 'quota'];
+  const oldAccountIdCounts = new Map();
+  for (const k of Object.keys(store)) {
+    const m = store[k];
+    if (m && m.entity_type === 'account' && m.fields && m.fields.id !== undefined && m.fields.id !== null) {
+      const ks = String(m.fields.id);
+      oldAccountIdCounts.set(ks, (oldAccountIdCounts.get(ks) || 0) + 1);
+    }
+  }
+  const remapUniqueOldAccId = new Map();
+  const accUidToFinalId = new Map();
+
+  for (const type of numericTypes) {
+    const seen = new Set();
+    const metas = [];
+    for (const k of Object.keys(store)) {
+      const m = store[k];
+      if (!m || m.entity_type !== type || seen.has(m) || !isMetaVisible(m)) continue;
+      seen.add(m);
+      metas.push(m);
+    }
+    metas.sort((a, b) => strCmp(String(a.entity_id), String(b.entity_id)));
+    const usedIds = new Set();
+    const needAssign = [];
+    for (const m of metas) {
+      const n = Number(m.fields.id);
+      if (m.fields.id !== undefined && m.fields.id !== null && isFinite(n) && n > 0 && !usedIds.has(n)) {
+        usedIds.add(n);
+      } else {
+        needAssign.push(m);
+      }
+    }
+    let nextFree = 1;
+    for (const m of needAssign) {
+      while (usedIds.has(nextFree)) nextFree++;
+      const oldN = m.fields.id !== undefined && m.fields.id !== null ? Number(m.fields.id) : null;
+      usedIds.add(nextFree);
+      m.fields.id = nextFree;
+      if (type === 'account' && oldN !== null && oldAccountIdCounts.get(String(oldN)) === 1 && !remapUniqueOldAccId.has(String(oldN))) {
+        remapUniqueOldAccId.set(String(oldN), nextFree);
+      }
+      touchedTypes.add(type);
+    }
+    if (type === 'account') {
+      for (const m of metas) {
+        if (m.fields && m.fields.uid !== undefined && m.fields.id !== undefined) accUidToFinalId.set(String(m.fields.uid), m.fields.id);
+      }
+    }
+  }
+
+  // 账户引用重映射：优先按 tx.account_uid 精确归属；无 account_uid 的老流水仅在旧 account_id 无歧义（仅 1 个账户）时映射
+  for (const tName of ['tx', 'balance', 'quota', 'rule']) {
+    const list = collectMetasForType(state, tName);
+    for (const m of list) {
+      if (!m.fields || !isMetaVisible(m)) continue;
+      const aUid = m.fields.account_uid;
+      if (aUid !== undefined && aUid !== null && aUid !== '' && accUidToFinalId.has(String(aUid))) {
+        const newAid = accUidToFinalId.get(String(aUid));
+        if (m.fields.account_id !== newAid) { m.fields.account_id = newAid; touchedTypes.add(tName); }
+      } else if (m.fields.account_id !== undefined && m.fields.account_id !== null && remapUniqueOldAccId.has(String(m.fields.account_id))) {
+        m.fields.account_id = remapUniqueOldAccId.get(String(m.fields.account_id));
+        touchedTypes.add(tName);
+      }
+    }
+  }
+}
+
 function materializeTouched(state, touchedTypes, touchedKv) {
+  dedupeNumericEntityIds(state, touchedTypes);
   for (const t of touchedTypes) {
     if (t === 'watchlist') materializeWatchlist(state);
     else if (ENTITY_COLLECTION[t]) materializeCollection(state, t);
@@ -408,6 +481,10 @@ function applyOpInPlace(state, op, env) {
         }
       }
 
+      // 先捕获本地原值快照再写字段，避免 localSnap 被覆盖成 incoming 导致裁决界面两边一样
+      const localSnapBefore = {};
+      for (const k of COMPARE_VALUE_KEYS.concat(['status'])) if (m.fields[k] !== undefined) localSnapBefore[k] = cloneVal(m.fields[k]);
+
       // 字段写入对所有 confirm 一视同仁走 LWW max 寄存器，保证与到达顺序无关地收敛；
       // applied/conflict 仅作为当前副本的过程提示与人工裁决记录（cleanStateForExport 会剥离）。
       if (fieldsIn) for (const f of Object.keys(fieldsIn)) setMetaField(m, f, fieldsIn[f], hlc, dev);
@@ -420,10 +497,9 @@ function applyOpInPlace(state, op, env) {
       } else if (!differs) {
         result = { applied: false };
       } else {
-        const localSnap = {};
-        for (const k of COMPARE_VALUE_KEYS.concat(['status'])) if (m.fields[k] !== undefined) localSnap[k] = m.fields[k];
+        const localSnap = localSnapBefore;
         const incomingSnap = Object.assign({}, incoming);
-        const conflict = { entity_id: eid, local: localSnap, incoming: incomingSnap, at: hlc, op_id: op.op_id || null };
+        const conflict = { entity_id: m.entity_id, local: localSnap, incoming: incomingSnap, at: hlc, op_id: op.op_id || null };
         state._sync_conflicts.push(conflict);
         if (state._sync_conflicts.length > 2000) state._sync_conflicts.splice(0, state._sync_conflicts.length - 2000);
         env.conflicts.push(conflict);

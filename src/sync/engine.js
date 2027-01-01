@@ -42,13 +42,19 @@ function maxFieldHlc(state) {
       for (const k of Object.keys(v._field_hlc)) maxH = maxHLC(maxH, v._field_hlc[k]);
     }
   };
-  for (const [, ck] of SYNC_COLLECTIONS) for (const it of state[ck] || []) visit(it);
+  // SYNC_COLLECTIONS 每项是 [collectionKey, entityType]，首元素才是集合名
+  for (const [ck] of SYNC_COLLECTIONS) for (const it of state[ck] || []) visit(it);
   if (state._sync_meta) {
     for (const k of Object.keys(state._sync_meta)) {
       const m = state._sync_meta[k];
       if (m && m.hlc) for (const f of Object.keys(m.hlc)) maxH = maxHLC(maxH, m.hlc[f]);
       if (m && m.value_hlc) maxH = maxHLC(maxH, m.value_hlc);
+      if (m && m.del_hlc) maxH = maxHLC(maxH, m.del_hlc);
+      if (m && m.alive_hlc) maxH = maxHLC(maxH, m.alive_hlc);
     }
+  }
+  if (state._tombstones && typeof state._tombstones === 'object') {
+    for (const k of Object.keys(state._tombstones)) maxH = maxHLC(maxH, state._tombstones[k]);
   }
   return maxH;
 }
@@ -88,7 +94,8 @@ function computeLocalDiffOps(draft, shadow, hlcState, deviceId, nowMs, opts) {
         }
         if (Object.keys(patch).length > 0) {
           const eid = shadowEntityKey(item, type);
-          ops.push({ op_id: genOpId(), entity_type: type, entity_id: String(eid), kind: 'patch', fields: patch, hlc: genHlc(), device_id: deviceId });
+          const isConfirm = type === 'tx' && old.status !== 'confirmed' && item.status === 'confirmed';
+          ops.push({ op_id: genOpId(), entity_type: type, entity_id: String(eid), kind: isConfirm ? 'confirm' : 'patch', fields: patch, hlc: genHlc(), device_id: deviceId });
         }
       }
     }
@@ -164,9 +171,15 @@ export function createSyncEngine(config) {
   };
   let hmacKeyCache = null;
   async function entityIdTag(dek, entityId) {
-    // 外层 entity_id 用 DEK 派生的域分离 HMAC 伪名，避免服务端在元数据列直接看到持仓产品代码。
-    // 失败时直接抛错（宁可持续重试同步也不把产品代码明文落到服务端），绝不回退明文。
+    // 外层 entity_id 用域分离 HMAC 伪名，避免服务端在元数据列直接看到持仓产品代码。
+    // 优先使用外部传入的不可导出 HMAC CryptoKey（cfg.entityHmacKey），否则由 DEK 派生。
+    // 失败时直接抛错（宁可报同步错误也不把产品代码明文落到服务端），绝不回退明文。
     const subtle = globalThis.crypto.subtle;
+    if (cfg.entityHmacKey) {
+      const sig0 = await subtle.sign('HMAC', cfg.entityHmacKey, new TextEncoder().encode(String(entityId)));
+      const hex0 = Array.from(new Uint8Array(sig0)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+      return 'e_' + hex0;
+    }
     if (!hmacKeyCache) {
       const rawDek = await subtle.exportKey('raw', dek);
       const seed = new TextEncoder().encode(':eid-hmac-key-v1');
@@ -235,13 +248,26 @@ export function createSyncEngine(config) {
     return Object.assign({}, st, { pulled: pulled || 0, pushed: pushed || 0, conflicts: conflicts || [] });
   }
 
+  function scopeSuffixForBase(baseUrl) {
+    const m = String(baseUrl || '').match(/\/vaults\/([^/?#]+)/);
+    return m ? ':v2:' + m[1] : ':v2:default';
+  }
+
+  async function readScopedKv(storageApi, baseKey, suffix) {
+    return await storageApi.getKV(baseKey + suffix);
+  }
+
   async function doSyncOnce(opts) {
     const o = opts || {};
     await storage.init();
     const baseUrl = resolveBaseUrl(o);
+    const kvSuffix = scopeSuffixForBase(baseUrl);
+    const kLastSeq = 'sync_last_seq' + kvSuffix;
+    const kShadow = 'sync_shadow' + kvSuffix;
+    const kLastHlc = 'sync_last_hlc' + kvSuffix;
     const nowMs = typeof o.nowMs === 'number' ? o.nowMs : nowImpl();
     let pulled = 0, pushed = 0, conflicts = [];
-    const lastSeqBefore = Number((await storage.getKV('sync_last_seq')) || 0);
+    const lastSeqBefore = Number((await readScopedKv(storage, 'sync_last_seq', kvSuffix)) || 0);
     emit({ syncing: true, error: null, errorMessage: null });
 
     try {
@@ -261,7 +287,7 @@ export function createSyncEngine(config) {
         const outboxNow = await storage.getOutbox();
         if (outboxNow.length === 0) {
           const curState = await storage.getState();
-          const shadow = await storage.getKV('sync_shadow');
+          const shadow = await readScopedKv(storage, 'sync_shadow', kvSuffix);
           const probeHlc = { last: maxFieldHlc(curState) };
           const diff = computeLocalDiffOps(curState, shadow, probeHlc, deviceId, nowMs, o);
           if (diff.length === 0) {
@@ -314,18 +340,21 @@ export function createSyncEngine(config) {
           sinceSeq = Math.max(sinceSeq, ...rows.map((r) => Number(r.seq) || 0));
           continue;
         }
-        if (body && !body.has_more && rows.length === 0 && Number(body.latest_seq) > maxSeqPulled) {
-          maxSeqPulled = Number(body.latest_seq);
-        }
+        // 游标只依据实际收到并成功解密的行推进，绝不因并发写入下的 latest_seq 跳号漏拉操作
         break;
       }
       pulledOps.sort((a, b) => (a.seq - b.seq) || String(a.op.op_id || '').localeCompare(String(b.op.op_id || '')));
       const remoteSorted = pulledOps.map((x) => x.op);
       pulled = remoteSorted.length;
 
-      const shadowBefore = await storage.getKV('sync_shadow');
-      const lastHlcKv = await storage.getKV('sync_last_hlc');
+      const shadowBefore = await readScopedKv(storage, 'sync_shadow', kvSuffix);
+      const lastHlcKv = await readScopedKv(storage, 'sync_last_hlc', kvSuffix);
       const hlcState = { last: maxHLC(lastHlcKv, null) };
+      for (const po of pulledOps) {
+        if (po && po.op && po.op.hlc) hlcState.last = maxHLC(hlcState.last, po.op.hlc);
+      }
+      const nextLastSeqCommitted = Math.max(lastSeqBefore, maxSeqPulled);
+      let wroteViaCtxKv = false;
 
       const txRes = await storage.transact((draft, ctx) => {
         draft._applied_op_ids = Array.isArray(draft._applied_op_ids) ? draft._applied_op_ids : [];
@@ -346,14 +375,23 @@ export function createSyncEngine(config) {
           nextState = step2.state;
         }
         replaceDraftContents(draft, nextState);
+        // 账本状态、同步影子、游标与最大 HLC 在同一事务内原子提交，避免崩溃后影子落后导致把远端改动误判为本机新修改
+        if (ctx && typeof ctx.setKV === 'function') {
+          ctx.setKV(kShadow, cleanStateForExport(draft));
+          ctx.setKV(kLastSeq, nextLastSeqCommitted);
+          if (hlcState.last) ctx.setKV(kLastHlc, hlcState.last);
+          wroteViaCtxKv = true;
+        }
         return { pulledHere: remoteSorted.length };
       });
 
-      const committedState = txRes.state;
-      const newShadow = cleanStateForExport(committedState);
-      await storage.setKV('sync_shadow', newShadow);
-      await storage.setKV('sync_last_seq', Math.max(lastSeqBefore, maxSeqPulled));
-      if (hlcState.last) await storage.setKV('sync_last_hlc', hlcState.last);
+      if (!wroteViaCtxKv) {
+        const committedState = txRes.state;
+        const newShadow = cleanStateForExport(committedState);
+        await storage.setKV(kShadow, newShadow);
+        await storage.setKV(kLastSeq, nextLastSeqCommitted);
+        if (hlcState.last) await storage.setKV(kLastHlc, hlcState.last);
+      }
 
       const outboxAfter = await storage.getOutbox();
       const uploadable = outboxAfter.filter((op) => op && SERVER_ENTITY_TYPES.has(op.entity_type) && SERVER_KINDS.has(op.kind));
@@ -404,7 +442,7 @@ export function createSyncEngine(config) {
       }
 
       const remainCount = (await storage.getOutbox()).length;
-      const nextLocalLastSeq = Number((await storage.getKV('sync_last_seq')) || maxSeqPulled);
+      const nextLocalLastSeq = Number((await storage.getKV(kLastSeq)) || nextLastSeqCommitted || maxSeqPulled);
       const okSt = emit({
         ok: true, authorized: true, unauthorized: false, syncing: false,
         last_seq: nextLocalLastSeq, last_sync_at: new Date(nowMs).toISOString(),

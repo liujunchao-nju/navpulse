@@ -115,7 +115,7 @@ async function handleStatus(env) {
 
 export default {
   async scheduled(event, env, ctx) {
-    const p = runPump(env, { nowMs: Date.now() }).catch((e) => {
+    const p = runPump(env, { nowFn: () => Date.now(), maxWallMs: 50000, maxSubrequests: 40 }).catch((e) => {
       console.error('[collector] scheduled pump error:', e && e.stack ? e.stack : e);
     });
     if (ctx && typeof ctx.waitUntil === 'function') {
@@ -152,6 +152,7 @@ export default {
         }
         const mw = Math.min(60000, Math.max(5000, Number(opts.maxWallMs) || 22000));
         const res = await runPump(env, {
+          nowFn: () => Date.now(),
           doSchedule: opts.doSchedule !== false,
           maxJobsPerDomain: opts.maxJobsPerDomain || 3,
           internalJobsPerRound: Math.min(12, Math.max(1, Number(opts.internalJobsPerRound) || 5)),

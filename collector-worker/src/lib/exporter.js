@@ -26,6 +26,7 @@ export async function startExportPlan(db, nowMs, enqueueFn) {
   const prevCs = prevManifest && prevManifest.cross_section ? prevManifest.cross_section : {};
   await kvSetJson(db, 'export_state', {
     started_at: new Date(nowMs).toISOString(),
+    started_at_ms: nowMs,
     cross_section: { ...prevCs }, // groups not yet refreshed keep old entry; overwritten per group
     curve_hashes: prevManifest && prevManifest.curve_buckets ? { ...prevManifest.curve_buckets.hashes } : {},
   });
@@ -57,9 +58,10 @@ export async function runExportCsGroup(db, payload, nowMs, enqueueFn) {
 
   let asOf = payload.asOf || '';
   if (partIdx === 0) {
+    const todayBj = new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
     const metaRow = await db.prepare(
-      `SELECT COUNT(*) AS c, MAX(json_extract(item_json, '$[5]')) AS max_nd FROM col_cross_section WHERE group_name = ?`,
-    ).bind(group).first();
+      `SELECT COUNT(*) AS c, MAX(CASE WHEN json_extract(item_json, '$[5]') <= ? THEN json_extract(item_json, '$[5]') ELSE NULL END) AS max_nd FROM col_cross_section WHERE group_name = ?`,
+    ).bind(todayBj, group).first();
     const total = Number(metaRow && metaRow.c || 0);
     asOf = String(metaRow && metaRow.max_nd || '').slice(0, 10);
     const state = await kvGetJson(db, 'export_state', { cross_section: {}, curve_hashes: {} });
@@ -328,6 +330,12 @@ export async function runRebuildSearch(db, payload, nowMs, enqueueFn) {
 
 export async function runPublishManifest(db, nowMs) {
   const state = await kvGetJson(db, 'export_state', { cross_section: {}, curve_hashes: {} });
+  const prevManifest = (await readShardJson(db, 'manifest.json')) || (await kvGetJson(db, 'manifest:last', null));
+  const prevCs = (prevManifest && prevManifest.cross_section) || {};
+  const prevCurveHashes = (prevManifest && prevManifest.curve_buckets && prevManifest.curve_buckets.hashes) || {};
+  let prevTotal = 0;
+  for (const g of CS_GROUP_NAMES) prevTotal += Number((prevCs[g] || {}).count || 0);
+
   const scanState = await kvGetJson(db, 'search_scan_state', { count: 0 });
   const count = Number(scanState.count || 0);
   const searchRows = await db.prepare(
@@ -335,18 +343,41 @@ export async function runPublishManifest(db, nowMs) {
   ).all();
   const sList = (searchRows.results || []).map((r) => `${r.path}:${r.sha256}`).join('|');
   const searchHash = count > 0 ? await sha256Hex(sList) : '';
+  const cpPrefixes = (searchRows.results || [])
+    .map((r) => String(r.path || ''))
+    .filter((p) => p.startsWith('search/cp/') && p.endsWith('.json'))
+    .map((p) => p.slice('search/cp/'.length, -'.json'.length))
+    .filter((s) => /^[a-z0-9]{2}$/.test(s))
+    .sort();
   const aliasRow = await db.prepare('SELECT sha256 FROM pub_shards WHERE path = ?').bind('aliases.json').first();
   const curveHashes = state.curve_hashes || {};
   const fullCurveHashes = {};
-  for (let b = 0; b < 256; b++) fullCurveHashes[String(b)] = curveHashes[String(b)] || null;
+  for (let b = 0; b < 256; b++) {
+    const key = String(b);
+    if (Object.prototype.hasOwnProperty.call(curveHashes, key)) fullCurveHashes[key] = curveHashes[key] || null;
+    else fullCurveHashes[key] = prevCurveHashes[key] || null;
+  }
 
   const csOut = {};
   let csTotal = 0;
   for (const g of CS_GROUP_NAMES) {
-    const entry = state.cross_section[g] || defaultEmptyManifestGroup();
+    // 组未在本次导出中刷新时沿用上一版 manifest 对应组（如独立 rebuild_search 后收尾发布），绝不默认成 0 清空门户行情
+    const entry = state.cross_section[g] || prevCs[g] || defaultEmptyManifestGroup();
     csOut[g] = entry;
     csTotal += Number(entry.count || 0);
   }
+  if (csTotal === 0 && prevTotal > 0) {
+    // 防呆护栏：非首版绝不发布截面总数为 0 的 manifest
+    await db.prepare("DELETE FROM col_kv WHERE k = 'export_state'").run();
+    return { skipped: true, reason: 'empty_cross_section_guard', prevTotal };
+  }
+
+  const searchMeta = (count > 0 && searchHash)
+    ? { hash: searchHash, count, block_size: 1000, char_buckets: 64, cp_prefixes: cpPrefixes }
+    : (prevManifest && prevManifest.search_index && prevManifest.search_index.hash
+      ? Object.assign({}, prevManifest.search_index, { cp_prefixes: prevManifest.search_index.cp_prefixes || cpPrefixes })
+      : { hash: searchHash, count, block_size: 1000, char_buckets: 64, cp_prefixes: cpPrefixes });
+
   const healthMap = await kvGetJson(db, 'sources_health', {});
   const curveCountRow = await db.prepare('SELECT COUNT(*) AS c FROM col_curves').first();
   const bj = formatBjDateTime(nowMs).replace(/[-: ]/g, '').slice(0, 14);
@@ -357,7 +388,7 @@ export async function runPublishManifest(db, nowMs) {
     generated_at: formatBjDateTime(nowMs),
     generated_tz: 'Asia/Shanghai',
     cross_section: csOut,
-    search_index: { hash: searchHash, count, block_size: 1000, char_buckets: 64 },
+    search_index: searchMeta,
     curve_buckets: { count: 256, hashes: fullCurveHashes },
     aliases: { hash: (aliasRow && aliasRow.sha256) || '' },
     sources_health: Object.values(healthMap),

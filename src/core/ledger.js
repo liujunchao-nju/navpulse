@@ -152,8 +152,10 @@ function checkBalanceNonNegative(s, candB, cdB, excludeId) {
 }
 
 function findTxIndex(s, txId) {
-  return s.transactions.findIndex((t) =>
-    Number(t.id) === Number(txId) || String(t.id) === String(txId) || (t.uid && String(t.uid) === String(txId)));
+  // 优先按 uid 精确匹配，避免跨端合并撞数字 id 时误操作到第一笔同 id 流水
+  const byUid = s.transactions.findIndex((t) => t.uid && String(t.uid) === String(txId));
+  if (byUid >= 0) return byUid;
+  return s.transactions.findIndex((t) => Number(t.id) === Number(txId) || String(t.id) === String(txId));
 }
 
 function confirmTxInDraft(s, txIdx, p, opts) {
@@ -218,7 +220,7 @@ export function applyTxToState(state, payload, opts) {
     if (!isFinite(amt) || amt <= 0) throw new Error('金额必须大于 0');
     const cdB = normDateIso(p.confirm_date) || orderDate;
     const candB = {
-      account_id: acc.id, instrument_id: inst.provider_key || String(p.instrument_id), side, status: 'confirmed',
+      account_id: acc.id, account_uid: acc.uid || null, instrument_id: inst.provider_key || String(p.instrument_id), side, status: 'confirmed',
       order_date: orderDate, confirm_date: cdB, expected_confirm_date: cdB,
       amount: amt, shares: null, nav: null, fee, net_amount: amt,
       note: p.note || '', external_ref: p.external_ref || '', is_transfer: !!p.is_transfer,
@@ -234,7 +236,7 @@ export function applyTxToState(state, payload, opts) {
   const hasNav = p.nav !== undefined && p.nav !== null && p.nav !== '' && Number(p.nav) > 0 && isFinite(Number(p.nav));
   const hasSh = p.shares !== undefined && p.shares !== null && p.shares !== '' && Number(p.shares) > 0;
   const hasAmt = p.amount !== undefined && p.amount !== null && p.amount !== '' && Number(p.amount) > 0;
-  const isConfirmed = p.status === 'confirmed' || side === 'DIVIDEND' || (hasNav && (hasSh || hasAmt));
+  const isConfirmed = p.status === 'confirmed' || side === 'DIVIDEND' || (p.status !== 'pending' && hasNav && (hasSh || hasAmt));
   let status, cd = null, exp = null, sh = null, nav = null, net = 0;
 
   if (isConfirmed) {
@@ -260,7 +262,7 @@ export function applyTxToState(state, payload, opts) {
     exp = buildExpectedConfirmDate(orderDate, Number(inst.confirm_t || 1), !!p.after_cutoff);
   }
   const tx = {
-    account_id: acc.id, instrument_id: inst.provider_key || String(p.instrument_id), side, status,
+    account_id: acc.id, account_uid: acc.uid || null, instrument_id: inst.provider_key || String(p.instrument_id), side, status,
     order_date: orderDate, confirm_date: cd, expected_confirm_date: exp,
     amount: p.amount !== undefined && p.amount !== null && p.amount !== '' ? Number(p.amount) : null,
     shares: sh, nav, fee, net_amount: net,
@@ -347,13 +349,14 @@ export function autoConfirmPendingInState(state, opts) {
       return String(a.t.id) < String(b.t.id) ? -1 : 1;
     });
 
+  const todayStr = (opts && opts.today) || todayIso();
   let confirmedCount = 0;
   for (const { t, idx } of pend) {
-    if (!t.expected_confirm_date) continue;
+    if (!t.expected_confirm_date || t.expected_confirm_date > todayStr) continue;
     const inst = instMap.get(String(t.instrument_id));
     if (!inst) continue;
     if (isBalanceBased(inst)) {
-      const incKeys = Object.keys(inst.income_map || {}).filter((k) => k >= t.expected_confirm_date && inst.income_map[k] && inst.income_map[k].wanshou !== null).sort();
+      const incKeys = Object.keys(inst.income_map || {}).filter((k) => k >= t.expected_confirm_date && k <= todayStr && inst.income_map[k] && inst.income_map[k].wanshou !== null).sort();
       const cd = incKeys[0];
       if (!cd) continue;
       try {
@@ -363,7 +366,7 @@ export function autoConfirmPendingInState(state, opts) {
       continue;
     }
     const pm = inst.price_map || {};
-    const navDate = Object.keys(pm).filter((k) => k >= t.expected_confirm_date && pm[k] !== null && Number(pm[k]) > 0).sort()[0];
+    const navDate = Object.keys(pm).filter((k) => k >= t.expected_confirm_date && k <= todayStr && pm[k] !== null && Number(pm[k]) > 0).sort()[0];
     if (!navDate) continue;
     try {
       confirmTxInDraft(s, idx, { confirm_date: navDate, nav: Number(pm[navDate]) }, { instruments: [inst] });

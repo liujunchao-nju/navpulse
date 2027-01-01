@@ -70,8 +70,8 @@ export async function runPump(env, options = {}) {
       if (!isInternal) {
         const openUntil = await http.circuitOpenUntil(domain);
         if (openUntil > nowFn()) {
-          const u = await db.prepare('UPDATE col_jobs SET next_run_at = ?, lease_until = 0 WHERE domain = ? AND next_run_at <= ?')
-            .bind(openUntil, domain, nowFn()).run();
+          const u = await db.prepare('UPDATE col_jobs SET next_run_at = ?, lease_until = 0 WHERE domain = ? AND next_run_at <= ? AND lease_until < ?')
+            .bind(openUntil, domain, nowFn(), nowFn()).run();
           stats.circuitDeferred += Number(u.meta && u.meta.changes || 0);
           if (domain === 'tencent') {
             await recordSourceHealth(db, 'tencent', { status: 'degraded', message: '腾讯行情被限流/拦截，已熔断暂缓，不影响其他源' }, nowFn());
@@ -86,8 +86,9 @@ export async function runPump(env, options = {}) {
       if (!sel) break;
 
       const claimTime = nowFn();
+      const leaseExp = claimTime + 120000;
       const claim = await db.prepare('UPDATE col_jobs SET lease_until = ?, updated_at = ? WHERE id = ? AND lease_until < ?')
-        .bind(claimTime + 120000, new Date(claimTime).toISOString(), sel.id, claimTime).run();
+        .bind(leaseExp, new Date(claimTime).toISOString(), sel.id, claimTime).run();
       if (!claim.meta || Number(claim.meta.changes || 0) === 0) continue;
 
       let payload = {};
@@ -99,7 +100,8 @@ export async function runPump(env, options = {}) {
         await executeJobByKind(sel.kind, payload, { db, env, http, nowMs: nowFn(), fetchImpl: options.fetchImpl });
         const cpuDelta = Math.max(0, (performance.now() - tCpu0) - (sleepAccMs - slp0));
         stats.approxCpuMs += cpuDelta;
-        await db.prepare('DELETE FROM col_jobs WHERE id = ?').bind(sel.id).run();
+        // 仅当租约仍归属本轮领取实例时删除任务，防止超时重领后旧实例误删新实例任务
+        await db.prepare('DELETE FROM col_jobs WHERE id = ? AND lease_until = ?').bind(sel.id, leaseExp).run();
         stats.succeeded++;
         stats.jobsRun++;
         stats.byKind[sel.kind] = (stats.byKind[sel.kind] || 0) + 1;
@@ -116,8 +118,8 @@ export async function runPump(env, options = {}) {
       } catch (e) {
         if (e instanceof SubrequestBudgetError || (e && e.subrequestBudget)) {
           // 子请求预算触顶：立即释放租约且不增加 attempts，顺延给下一次泵执行
-          await db.prepare('UPDATE col_jobs SET lease_until = 0, updated_at = ? WHERE id = ?')
-            .bind(new Date(nowFn()).toISOString(), sel.id).run();
+          await db.prepare('UPDATE col_jobs SET lease_until = 0, updated_at = ? WHERE id = ? AND lease_until = ?')
+            .bind(new Date(nowFn()).toISOString(), sel.id, leaseExp).run();
           stats.budgetDeferred = (stats.budgetDeferred || 0) + 1;
           stats.jobsRun++;
           break;
@@ -127,8 +129,8 @@ export async function runPump(env, options = {}) {
         if (e instanceof WafCircuitError || (e && e.circuit)) {
           stats.circuitDeferred++;
           const openUntil = await http.circuitOpenUntil(domain);
-          await db.prepare('UPDATE col_jobs SET next_run_at = ?, lease_until = 0, updated_at = ? WHERE id = ?')
-            .bind(openUntil || (nowFn() + 2 * 3600 * 1000), new Date(nowFn()).toISOString(), sel.id).run();
+          await db.prepare('UPDATE col_jobs SET next_run_at = ?, lease_until = 0, updated_at = ? WHERE id = ? AND lease_until = ?')
+            .bind(openUntil || (nowFn() + 2 * 3600 * 1000), new Date(nowFn()).toISOString(), sel.id, leaseExp).run();
           if (domain === 'tencent') {
             await recordSourceHealth(db, 'tencent', { status: 'degraded', message: `腾讯行情不可用：${msg}` }, nowFn());
           }
@@ -138,16 +140,20 @@ export async function runPump(env, options = {}) {
           stats.retried++;
           stats.failed++;
           if (attempts >= 8) {
-            await db.prepare('DELETE FROM col_jobs WHERE id = ?').bind(sel.id).run();
+            await db.prepare('DELETE FROM col_jobs WHERE id = ? AND lease_until = ?').bind(sel.id, leaseExp).run();
             if (payload.synReq && payload.synReq.code) {
               try {
                 await db.prepare('UPDATE syn_code_requests SET resolved_at = ? WHERE code = ? AND provider_hint = ?')
                   .bind('failed', payload.synReq.code, payload.synReq.provider_hint || '').run();
               } catch { /* ignore */ }
             }
+            // 导出链任务彻底失败被丢弃时清理 export_state，避免孤立状态永久阻塞 30 分钟周期导出
+            if (['export_cs_group', 'export_curves_batch', 'rebuild_search', 'publish_manifest'].includes(sel.kind)) {
+              await db.prepare("DELETE FROM col_kv WHERE k = 'export_state'").run();
+            }
           } else {
-            await db.prepare('UPDATE col_jobs SET attempts = ?, next_run_at = ?, lease_until = 0, updated_at = ? WHERE id = ?')
-              .bind(attempts, nowFn() + delayMs, new Date(nowFn()).toISOString(), sel.id).run();
+            await db.prepare('UPDATE col_jobs SET attempts = ?, next_run_at = ?, lease_until = 0, updated_at = ? WHERE id = ? AND lease_until = ?')
+              .bind(attempts, nowFn() + delayMs, new Date(nowFn()).toISOString(), sel.id, leaseExp).run();
           }
           const provider = DOMAIN_PROVIDER_MAP[domain];
           if (provider === 'tencent') {

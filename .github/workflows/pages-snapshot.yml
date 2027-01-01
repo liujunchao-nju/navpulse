@@ -49,7 +49,8 @@ jobs:
       - name: Build Vite static app
         run: npm run build
         env:
-          NAVPULSE_BUILD_ID: ${{ github.sha }}-${{ github.run_number }}
+          # 构建 ID 只用代码提交 SHA：每日镜像分片 cron 不改变代码版本，避免桌面快捷方式误报代码升级并整页刷新
+          NAVPULSE_BUILD_ID: ${{ github.sha }}
 
       - name: Mirror published public shards for same-origin fallback (pure HTTP, no upstream scraping)
         run: node scripts/fetch_fallback_data.mjs dist_site

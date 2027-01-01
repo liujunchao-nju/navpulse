@@ -1,7 +1,8 @@
 import { bjParts } from './codec.js';
 import { kvGetJson, kvSetBatch, enqueueJobs } from './store.js';
 import { enqueueBootstrap, processSynCodeRequests } from './jobs.js';
-import { SEED_FUNDS, SEED_ICBC } from './seeds.js';
+import { SEED_FUNDS, SEED_ICBC, SEED_BOCWM } from './seeds.js';
+import { ETF_SEEDS } from '../parsers/tencent.js';
 
 function simpleJob(domain, kind, idTag, payload, priority, nextRunAt = undefined) {
   const j = { id: `${domain}:${kind}:${idTag}`, domain, kind, payload, priority };
@@ -160,11 +161,39 @@ export async function ensurePeriodicJobs(db, nowMs) {
     kvWrites.push(['cursor:icbc_curve_tail', rows.length ? rows[rows.length - 1].provider_key : '']);
   }
 
+  // 4.5 中银理财曲线/目录与腾讯 ETF 周期刷新（此前仅在 bootstrap 跑过一次会停更）
+  if (gate('bocwm_curve', 6 * 3600 * 1000)) {
+    const userBoc = await kvGetJson(db, 'user_codes:bocwm', []);
+    const codes = Array.from(new Set([...(Array.isArray(userBoc) ? userBoc : []), ...SEED_BOCWM])).filter(Boolean).slice(0, 40);
+    for (const code of codes) {
+      newJobs.push(simpleJob('bocwm', 'bocwm_curve', `cyc_${code}`, { code, pages: 2 }, 45, nowMs));
+    }
+  }
+  if (gate('bocwm_catalog', 24 * 3600 * 1000)) {
+    newJobs.push(simpleJob('bocwm', 'bocwm_catalog_start', 'daily', {}, 50, nowMs));
+  }
+  if (gate('tencent_quote', 30 * 60 * 1000)) {
+    newJobs.push(simpleJob('tencent', 'tencent_quote', 'cyc', {}, 30, nowMs));
+    for (let i = 0; i < ETF_SEEDS.length; i += 4) {
+      const ids = ETF_SEEDS.slice(i, i + 4).map((e) => e.secid).filter(Boolean);
+      if (ids.length) newJobs.push(simpleJob('tencent', 'tencent_kline', `cyc_g${i}`, { secids: ids }, 35, nowMs));
+    }
+    const userT = await kvGetJson(db, 'user_codes:tencent', []);
+    if (Array.isArray(userT) && userT.length) {
+      for (let i = 0; i < Math.min(userT.length, 40); i += 4) {
+        newJobs.push(simpleJob('tencent', 'tencent_kline', `cyc_u${i}`, { secids: userT.slice(i, i + 4) }, 38, nowMs));
+      }
+    }
+  }
+
   // 5. Periodic shard export every 30 min when no export chain currently in flight.
   if (gate('export_shards', 30 * 60 * 1000)) {
     const exportState = await kvGetJson(db, 'export_state', null);
-    if (!exportState) {
-      newJobs.push(simpleJob('internal', 'export_start', 'periodic', {}, 40, nowMs + 5000));
+    // 超过 2 小时仍未收尾视为孤立导出（链中任务曾失败耗尽重试），允许重启恢复
+    const startedMs = exportState ? Number(exportState.started_at_ms || Date.parse(exportState.started_at) || 0) : 0;
+    const isStale = exportState && (!startedMs || (nowMs - startedMs) > 2 * 3600 * 1000);
+    if (!exportState || isStale) {
+      newJobs.push(simpleJob('internal', 'export_start', 'periodic', isStale ? { force: true } : {}, 40, nowMs + 5000));
     }
   }
 

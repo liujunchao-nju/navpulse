@@ -79,7 +79,21 @@ export function createIndexedDBStorage(dbName = 'navpulse_local_v2') {
   return {
     async init() {
       await ensureDb();
-      await writeAll(normalizeStorageState(await readStateAndOutbox().then((r) => r.state)), false, []);
+      return runExclusive(async () => {
+        // 幂等初始化：只在单个 readwrite 事务内发现无状态时写入默认值，绝不每次 init 重写账本
+        const d = await ensureDb();
+        await new Promise((resolve, reject) => {
+          const tx = d.transaction(['state'], 'readwrite');
+          const store = tx.objectStore('state');
+          const req = store.get('main');
+          req.onsuccess = () => {
+            if (!req.result) store.put({ key: 'main', data: defaultStorageState() });
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('IndexedDB init 失败'));
+          tx.onabort = () => reject(tx.error || new Error('IndexedDB init 中止'));
+        });
+      });
     },
     async getState() {
       const { state } = await readStateAndOutbox();
@@ -99,25 +113,49 @@ export function createIndexedDBStorage(dbName = 'navpulse_local_v2') {
           const afterJson = JSON.stringify(draft);
           const changed = beforeJson !== afterJson || enqueued.length > 0 || kvOps.size > 0;
 
-          const committed = await (async () => {
-            const latest = await readStateAndOutbox();
-            if (latest.state._rev !== snap.state._rev || JSON.stringify(latest.state) !== JSON.stringify(snap.state)) {
-              return null;
-            }
-            const nextState = normalizeStorageState(draft);
-            if (changed) nextState._rev = (Number(latest.state._rev) || 0) + 1;
-            else nextState._rev = latest.state._rev;
-            const d = await ensureDb();
-            const tx = d.transaction(['state', 'outbox', 'kv'], 'readwrite');
-            const done = txComplete(tx);
-            tx.objectStore('state').put({ key: 'main', data: cloneDeep(nextState) });
-            const outStore = tx.objectStore('outbox');
-            for (const op of enqueued) outStore.put(cloneDeep(op));
-            for (const [k, v] of kvOps) tx.objectStore('kv').put({ key: k, value: cloneDeep(v) });
-            await done;
-            return nextState;
-          })();
-          if (committed) return { result, state: cloneDeep(committed), changed };
+          // 版本核对与写入全部在同一个 readwrite 事务的 onsuccess 同步块内完成，消除跨标签页 TOCTOU 空窗
+          const d = await ensureDb();
+          let conflictAbort = false;
+          let committedState = null;
+          try {
+            await new Promise((resolve, reject) => {
+              const tx = d.transaction(['state', 'outbox', 'kv'], 'readwrite');
+              const stateStore = tx.objectStore('state');
+              const getReq = stateStore.get('main');
+              getReq.onsuccess = () => {
+                const curRec = getReq.result;
+                const curState = curRec && curRec.data ? curRec.data : defaultStorageState();
+                if (Number(curState._rev || 0) !== Number(snap.state._rev || 0)) {
+                  conflictAbort = true;
+                  try { tx.abort(); } catch (e) {}
+                  return;
+                }
+                const nextState = normalizeStorageState(draft);
+                nextState._rev = changed ? (Number(curState._rev || 0) + 1) : Number(curState._rev || 0);
+                stateStore.put({ key: 'main', data: cloneDeep(nextState) });
+                const outStore = tx.objectStore('outbox');
+                for (const op of enqueued) outStore.put(cloneDeep(op));
+                const kvStore = tx.objectStore('kv');
+                for (const [k, v] of kvOps) kvStore.put({ key: k, value: cloneDeep(v) });
+                committedState = nextState;
+              };
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => {
+                if (conflictAbort) resolve();
+                else reject(tx.error || new Error('IndexedDB 事务失败'));
+              };
+              tx.onabort = () => {
+                if (conflictAbort) resolve();
+                else reject(tx.error || new Error('IndexedDB 事务中止'));
+              };
+            });
+          } catch (err) {
+            if (conflictAbort) continue;
+            throw err;
+          }
+          if (!conflictAbort && committedState) {
+            return { result, state: cloneDeep(committedState), changed };
+          }
         }
         throw new Error('IndexedDB 事务冲突重试超限');
       });

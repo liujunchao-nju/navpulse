@@ -27,28 +27,9 @@ export async function serveShard(request, env, ctx, pathParam) {
     return new Response(JSON.stringify({ error: 'db_not_bound' }), { status: 503, headers: Object.assign({ 'Content-Type': 'application/json' }, CORS) });
   }
 
-  // 检查边缘缓存（manifest 60s 内直接返回，其他分片 120s 内直接返回）
-  const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  const url = new URL(request.url);
-  const cacheUrl = url.origin + '/__shard_edge_cache/' + cleanPath + (cleanPath === 'manifest.json' ? '' : (url.searchParams.get('v') ? '?v=' + encodeURIComponent(url.searchParams.get('v')) : ''));
-  const cacheKey = new Request(cacheUrl, { method: 'GET' });
-
-  if (cache) {
-    try {
-      const hit = await cache.match(cacheKey);
-      if (hit) {
-        const etag = hit.headers.get('etag') || '';
-        if (etag && request.headers.get('If-None-Match') === etag) {
-          return new Response(null, { status: 304, headers: Object.assign({ 'ETag': etag }, CORS) });
-        }
-        const h = new Headers(hit.headers);
-        Object.keys(CORS).forEach((k) => h.set(k, CORS[k]));
-        h.set('X-Shard-Cache', 'edge-hit');
-        return new Response(hit.body, { status: hit.status, headers: h });
-      }
-    } catch (e) {}
-  }
-
+  // 注意：cs/*、curves/*、search/* 分片文件路径在每次导出时原地覆盖（非内容哈希路径），
+  // 绝不能按路径在 CDN/Cache API 缓存 120~600 秒——否则客户端拿新 manifest 配旧 rows 分片会导致倒排 id 错位。
+  // 这里每次直接读 D1 最新 sha256 做 ETag/304 判定（单索引行读取毫秒级），客户端按 expectedHash 做 IndexedDB 缓存，哈希不变零请求。
   const row = await env.SYNC_DB.prepare('SELECT bytes, sha256, byte_len FROM pub_shards WHERE path = ? LIMIT 1').bind(cleanPath).first();
   if (!row) {
     return new Response(JSON.stringify({ error: 'not_found', path: cleanPath }), { status: 404, headers: Object.assign({ 'Content-Type': 'application/json' }, CORS) });
@@ -58,21 +39,21 @@ export async function serveShard(request, env, ctx, pathParam) {
     return new Response(null, { status: 304, headers: Object.assign({ 'ETag': `"${sha}"` }, CORS) });
   }
   const ab = blobToArrayBuffer(row.bytes);
-  const isManifest = cleanPath === 'manifest.json';
+  // Cloudflare Pages 边缘代理会剥离 Functions 手动设置的 Content-Encoding: gzip 头但保留 gzip 字节，导致浏览器 JSON 解析失败。
+  // 因此在 Function 内用标准 DecompressionStream('gzip') 解压成干净 UTF-8 JSON 返回（传输压缩交由 Cloudflare CDN 正常处理），
+  // 并缓存解压后的 JSON 响应避免重复解压 CPU 开销。
+  let jsonBuf;
+  try {
+    const gzStream = new Response(ab).body.pipeThrough(new DecompressionStream('gzip'));
+    jsonBuf = await new Response(gzStream).arrayBuffer();
+  } catch (e) {
+    // 兼容库中个别非 gzip 纯 JSON 记录
+    jsonBuf = ab;
+  }
   const headers = Object.assign({
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Encoding': 'gzip',
-    'Cache-Control': isManifest ? 'public, max-age=60' : 'public, max-age=600',
+    'Cache-Control': 'no-cache',
   }, CORS);
   if (sha) headers['ETag'] = `"${sha}"`;
-
-  const resp = new Response(ab, { status: 200, headers });
-  if (cache) {
-    try {
-      const cacheResp = new Response(ab.slice(0), { status: 200, headers: Object.assign({}, headers, { 'Cache-Control': isManifest ? 'public, max-age=60' : 'public, max-age=120' }) });
-      const p = cache.put(cacheKey, cacheResp);
-      if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p;
-    } catch (e) {}
-  }
-  return resp;
+  return new Response(jsonBuf, { status: 200, headers });
 }
