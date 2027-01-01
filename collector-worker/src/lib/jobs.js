@@ -1,4 +1,4 @@
-import { toNum, bjParts } from './codec.js';
+import { toNum, bjParts, fnv1aHex } from './codec.js';
 import {
   kvGet, kvSet, kvGetJson, kvSetJson, kvSetBatch, kvGetMany,
   upsertCrossSection, mergeAndSaveCurves, appendPointsToExistingCurves, enqueueJobs,
@@ -9,7 +9,10 @@ import {
   parseFundValuationLast, parseLsjz, parsePingzhongdata, parseRankHandlerHb, parseFundCatalogChunk,
 } from '../parsers/fund.js';
 import { ICBC_PAPI_BASE, ICBC_HEADERS, icbcManagerShort, isIcbcRetailItem, parseIcbcProductList, parseIcbcNavList } from '../parsers/icbc.js';
-import { CCB_TRAN_URL, CCB_AJAX_HEADERS, parseCcbListPayload, parseCcbHistoryTxt, buildCcbHistorySeries } from '../parsers/ccb.js';
+import {
+  CCB_TRAN_URL, CCB_AJAX_HEADERS, CCB_SALE_TRAN_URL, CCB_SALE_AJAX_HEADERS,
+  parseCcbListPayload, parseCcbNlcq11Payload, parseCcbHistoryTxt, buildCcbHistorySeries,
+} from '../parsers/ccb.js';
 import { computeSeriesReturns, mergeExArray } from './yieldCalc.js';
 import {
   finprodHeaders, cfwebHeaders, cmbPayloadOk, parseCmbFinprodPage, parseCmbFilterItems, parseCmbSaValue, parseCmbNonSaValue,
@@ -455,6 +458,53 @@ async function handleIcbcNav(payload, ctx) {
   return { code, uk: parsed.uk, points: quoteOnly ? (nd ? 1 : 0) : parsed.points.length, nd, st, channel: usedChannel || 'none' };
 }
 
+function ccbMetaKeyForCode(code) {
+  return `ccb_meta:${fnv1aHex(String(code || '').trim().toUpperCase()).slice(0, 1)}`;
+}
+
+async function saveCcbMetaEntries(db, items) {
+  const byBucket = new Map();
+  for (const it of items || []) {
+    if (!it || !it.code || !it.marketId || !it.agencyId) continue;
+    const code = String(it.code).trim();
+    const val = `${it.marketId}|${it.agencyId}|${it.subType || ''}`;
+    const bk = ccbMetaKeyForCode(code);
+    if (!byBucket.has(bk)) byBucket.set(bk, []);
+    byBucket.get(bk).push([code, val]);
+  }
+  if (!byBucket.size) return;
+  const keys = Array.from(byBucket.keys());
+  const existing = await kvGetMany(db, keys);
+  const writes = [];
+  for (const [bk, pairs] of byBucket.entries()) {
+    let map = {};
+    const raw = existing.get(bk);
+    if (raw) {
+      try { map = JSON.parse(raw) || {}; } catch { map = {}; }
+    }
+    let changed = false;
+    for (const [code, val] of pairs) {
+      if (map[code] !== val) {
+        map[code] = val;
+        changed = true;
+      }
+    }
+    if (changed) writes.push([bk, JSON.stringify(map)]);
+  }
+  if (writes.length) await kvSetBatch(db, writes);
+}
+
+async function lookupCcbMeta(db, code) {
+  const c = String(code || '').trim();
+  if (!c) return null;
+  const map = await kvGetJson(db, ccbMetaKeyForCode(c), null);
+  const raw = map && (map[c] || map[c.toUpperCase()]);
+  if (!raw || typeof raw !== 'string') return null;
+  const parts = raw.split('|');
+  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+  return { marketId: parts[0], agencyId: parts[1], subType: parts[2] || '' };
+}
+
 async function fetchCcbListPage(http, page, code = '') {
   const params = new URLSearchParams({
     CCB_IBSVersion: 'V5', SERVLET_NAME: 'WCCMainPlatV5', TXCODE: 'NLC165', Rs_MtdCd: '1',
@@ -477,6 +527,7 @@ async function handleCcbListPage(payload, ctx) {
     if (res.totalPage) lastTotalPage = res.totalPage;
     const stamped = res.items.map((it) => Object.assign({}, it, { st: classifyRecencySt(it.nd, nowMs) }));
     await upsertCrossSection(db, stamped, 'ccb', nowMs, { mergeExisting: true });
+    await saveCcbMetaEntries(db, res.items);
     const curvePoints = res.items.filter((it) => it.point).map((it) => ({ providerKey: it.key, point: it.point }));
     await appendPointsToExistingCurves(db, curvePoints, nowMs);
   }
@@ -484,13 +535,51 @@ async function handleCcbListPage(payload, ctx) {
   return { pages, count: totalCount, totalPage: lastTotalPage };
 }
 
+async function handleCcbNlcq11Page(payload, ctx) {
+  const { db, http, nowMs } = ctx;
+  const sel = String(payload.selStCd === undefined ? '0' : payload.selStCd).trim();
+  const page = Math.max(1, Number(payload.page || 1));
+  const params = new URLSearchParams({
+    CCB_IBSVersion: 'V5', SERVLET_NAME: 'WCCMainPlatV5', TXCODE: 'NLCQ11',
+    Sel_StCd: sel, Fcn_Cd: '0', Txn_BO_ID: '110000000',
+    Chnl_ID: '10060009', FndCo_Agnc_Sale_InsID: '005',
+    Crt_Chnl_ID: '9999999999', PD_Sl_Obj_Cd: '01',
+    REC_IN_PAGE: '10', PAGE_JUMP: String(page),
+  });
+  const url = `${CCB_SALE_TRAN_URL}?${params.toString()}`;
+  const r = await http.request('ccb', url, { timeoutMs: 18000, headers: CCB_SALE_AJAX_HEADERS });
+  const items = parseCcbNlcq11Payload(r.text);
+  if (items.length) {
+    await upsertCrossSection(db, items, 'ccb', nowMs, { mergeExisting: true });
+  }
+  const totalPage = Math.max(0, Math.min(200, Number(items.totalPage || 0) || 0));
+  if (totalPage > 0) {
+    const tp = await kvGetJson(db, 'ccb_nlcq11_tp', {});
+    const map = tp && typeof tp === 'object' ? { ...tp } : {};
+    if (Number(map[sel]) !== totalPage) {
+      map[sel] = totalPage;
+      await kvSetJson(db, 'ccb_nlcq11_tp', map);
+    }
+  }
+  return { selStCd: sel, page, count: items.length, totalPage };
+}
+
 async function handleCcbCurve(payload, ctx) {
   const { db, http, nowMs } = ctx;
   const code = String(payload.code || '').trim();
+  const quoteOnly = Boolean(payload.quoteOnly);
   let marketId = String(payload.marketId || '').trim();
   let agencyId = String(payload.agencyId || '').trim();
   let subType = String(payload.subType || '').trim();
   let foundItem = null;
+  if (!marketId || !agencyId) {
+    const cached = await lookupCcbMeta(db, code);
+    if (cached) {
+      marketId = cached.marketId;
+      agencyId = cached.agencyId;
+      if (!subType) subType = cached.subType;
+    }
+  }
   if (!marketId || !agencyId) {
     const listRes = await fetchCcbListPage(http, 1, code);
     const found = listRes.items.find((it) => it.code.toUpperCase() === code.toUpperCase()) || listRes.items[0];
@@ -498,12 +587,20 @@ async function handleCcbCurve(payload, ctx) {
       foundItem = found;
       marketId = found.marketId; agencyId = found.agencyId; subType = found.subType;
       await upsertCrossSection(db, [found], 'ccb', nowMs, { mergeExisting: true });
+      await saveCcbMetaEntries(db, [found]);
       if (found.point) {
-        await mergeAndSaveCurves(db, [{ providerKey: found.key, type: found.uk, points: [found.point] }], nowMs);
+        if (quoteOnly) {
+          await appendPointsToExistingCurves(db, [{ providerKey: found.key, point: found.point }], nowMs);
+        } else {
+          await mergeAndSaveCurves(db, [{ providerKey: found.key, type: found.uk, points: [found.point] }], nowMs);
+        }
       }
     }
   }
-  if (!marketId || !agencyId) throw new Error(`ccb marketId/agencyId missing for ${code}`);
+  if (!marketId || !agencyId) {
+    if (quoteOnly) return { code, uk: 'nav', points: 0, skipped: true };
+    throw new Error(`ccb marketId/agencyId missing for ${code}`);
+  }
 
   const headers = Object.assign({}, CCB_AJAX_HEADERS, {
     Referer: `https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=${encodeURIComponent(code)}`,
@@ -518,6 +615,7 @@ async function handleCcbCurve(payload, ctx) {
     } catch (e) {
       if (e && (e.subrequestBudget || e.circuit)) throw e;
     }
+    if (quoteOnly) return new Map();
     try {
       const q = new URLSearchParams({
         CCB_IBSVersion: 'V5', SERVLET_NAME: 'WCCMainPlatV5', TXCODE: 'NLCZST',
@@ -544,12 +642,21 @@ async function handleCcbCurve(payload, ctx) {
   const hist = buildCcbHistorySeries(w01, w15, w09, subType);
   const uk = hist.uk;
   if (hist.points.length) {
-    await mergeAndSaveCurves(db, [{ providerKey: `ccb:${code}`, type: uk, points: hist.points }], nowMs);
     const last = pickEffectiveLast(hist.points, hist.points[hist.points.length - 1], nowMs);
     const metrics = computeSeriesReturns(hist.points, uk, bjParts(nowMs).dateStr);
     const ex = mergeExArray(null, {
       ret1m: metrics.ret1m, ret3m: metrics.ret3m, ret1y: metrics.ret1y, ret7d: metrics.ret7d,
     });
+    if (quoteOnly) {
+      if (last.date) {
+        const pt = uk === 'income'
+          ? (last.wanshou !== null && last.wanshou !== undefined ? { date: last.date, wanshou: last.wanshou, yield7d_pct: last.yield7d_pct ?? metrics.calcY7Compound ?? null } : null)
+          : (last.unit_nav > 0 ? { date: last.date, unit_nav: last.unit_nav } : null);
+        if (pt) await appendPointsToExistingCurves(db, [{ providerKey: `ccb:${code}`, point: pt }], nowMs);
+      }
+    } else {
+      await mergeAndSaveCurves(db, [{ providerKey: `ccb:${code}`, type: uk, points: hist.points }], nowMs);
+    }
     if (last.date) {
       // 静态历史文件更新滞后于 NLC165 时不倒退截面归属日与最新报价，仅补充 ex 区间收益
       const fresherFound = foundItem && foundItem.nd && foundItem.nd > last.date;
@@ -568,9 +675,27 @@ async function handleCcbCurve(payload, ctx) {
       }], 'ccb', nowMs, { mergeExisting: true });
     }
     await markSynResolved(db, payload.synReq, nowMs);
-    return { code, uk, points: hist.points.length };
+    return { code, uk, points: quoteOnly ? (last.date ? 1 : 0) : hist.points.length };
   }
   return { code, uk, points: hist.points.length };
+}
+
+async function handleCcbQuoteBatch(payload, ctx) {
+  const rawCodes = Array.isArray(payload.codes) ? payload.codes : (payload.code ? [payload.code] : []);
+  const codes = rawCodes.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 4);
+  let updated = 0;
+  let skipped = 0;
+  for (const code of codes) {
+    try {
+      const r = await handleCcbCurve({ code, quoteOnly: true }, ctx);
+      if (r && r.points > 0) updated++;
+      else skipped++;
+    } catch (e) {
+      if (e && (e.subrequestBudget || e.circuit)) throw e;
+      skipped++;
+    }
+  }
+  return { count: codes.length, updated, skipped };
 }
 
 async function fetchCmbFinprodList(http, status, page, nowMs) {
@@ -809,6 +934,8 @@ const HANDLERS = {
   icbc_list_page: handleIcbcListPage,
   icbc_nav: handleIcbcNav,
   ccb_list_page: handleCcbListPage,
+  ccb_nlcq11_page: handleCcbNlcq11Page,
+  ccb_quote_batch: handleCcbQuoteBatch,
   ccb_curve: handleCcbCurve,
   cmb_list_page: handleCmbListPage,
   cmb_curve: handleCmbCurve,

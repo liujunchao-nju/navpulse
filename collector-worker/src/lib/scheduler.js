@@ -1,7 +1,7 @@
 import { bjParts } from './codec.js';
 import { kvGetJson, kvSetBatch, enqueueJobs } from './store.js';
 import { enqueueBootstrap, processSynCodeRequests } from './jobs.js';
-import { SEED_FUNDS, SEED_ICBC, SEED_BOCWM } from './seeds.js';
+import { SEED_FUNDS, SEED_ICBC, SEED_CCB, SEED_BOCWM } from './seeds.js';
 import { ETF_SEEDS } from '../parsers/tencent.js';
 
 function simpleJob(domain, kind, idTag, payload, priority, nextRunAt = undefined) {
@@ -104,6 +104,57 @@ export async function ensurePeriodicJobs(db, nowMs) {
       void g;
     }
     kvWrites.push(['cursor:ccb_list_page', String(cur)]);
+  }
+  // 2.1 CCB NLCQ11 官方在售货架（风险等级/期限/起购/新上架）与用户持仓曲线：每 2 小时扫 8 页（96 页/天覆盖全 5 档）
+  if (gate('ccb_nlcq11', 2 * 3600 * 1000)) {
+    const userCcb = await kvGetJson(db, 'user_codes:ccb', []);
+    const priorityCcb = Array.from(new Set([...SEED_CCB, ...(Array.isArray(userCcb) ? userCcb : [])])).filter(Boolean).slice(0, 40);
+    for (const code of priorityCcb) {
+      newJobs.push(simpleJob('ccb', 'ccb_curve', `pri_${code}`, { code, full: true }, 18, nowMs));
+    }
+    const tabs = ['0', '1', '2', '3', '4'];
+    const defaultTp = { '0': 15, '1': 15, '2': 30, '3': 15, '4': 25 };
+    const savedTp = await kvGetJson(db, 'ccb_nlcq11_tp', null);
+    const tpMap = Object.assign({}, defaultTp, savedTp && typeof savedTp === 'object' ? savedTp : {});
+    const curState = await kvGetJson(db, 'cursor:ccb_nlcq11', { selIdx: 0, page: 1 });
+    let selIdx = Math.max(0, Math.min(tabs.length - 1, Number(curState && curState.selIdx) || 0));
+    let page = Math.max(1, Number(curState && curState.page) || 1);
+    for (let k = 0; k < 8; k++) {
+      const sel = tabs[selIdx];
+      const maxP = Math.max(1, Math.min(200, Number(tpMap[sel] || defaultTp[sel]) || 1));
+      if (page > maxP) {
+        selIdx = (selIdx + 1) % tabs.length;
+        page = 1;
+      }
+      const curSel = tabs[selIdx];
+      newJobs.push(simpleJob('ccb', 'ccb_nlcq11_page', `s${curSel}_p${page}`, { selStCd: curSel, page }, 36));
+      const curMaxP = Math.max(1, Math.min(200, Number(tpMap[curSel] || defaultTp[curSel]) || 1));
+      if (page >= curMaxP) {
+        selIdx = (selIdx + 1) % tabs.length;
+        page = 1;
+      } else {
+        page++;
+      }
+    }
+    kvWrites.push(['cursor:ccb_nlcq11', JSON.stringify({ selIdx, page })]);
+  }
+  // 2.2 CCB 在售产品多区间折算年化轮转刷新：每 15 分钟 30 只（每批 3 只），约 22 小时滚完 2,599 只在售池
+  if (gate('ccb_quote_refresh', 15 * 60 * 1000)) {
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:ccb_quote_refresh').first();
+    const lastKey = (cRow && cRow.v) || '';
+    const q = lastKey
+      ? await db.prepare("SELECT provider_key FROM col_cross_section WHERE group_name='ccb' AND json_extract(item_json,'$[10]')='open' AND provider_key > ? ORDER BY provider_key ASC LIMIT 30").bind(lastKey).all()
+      : await db.prepare("SELECT provider_key FROM col_cross_section WHERE group_name='ccb' AND json_extract(item_json,'$[10]')='open' ORDER BY provider_key ASC LIMIT 30").all();
+    let rows = (q && q.results) || [];
+    if (!rows.length && lastKey) {
+      const q2 = await db.prepare("SELECT provider_key FROM col_cross_section WHERE group_name='ccb' AND json_extract(item_json,'$[10]')='open' ORDER BY provider_key ASC LIMIT 30").all();
+      rows = (q2 && q2.results) || [];
+    }
+    const codes = rows.map((r) => String(r.provider_key || '')).map((pk) => pk.slice(pk.indexOf(':') + 1)).filter(Boolean);
+    for (const chunk of chunkArray(codes, 3)) {
+      newJobs.push(simpleJob('ccb', 'ccb_quote_batch', `rot_${chunk[0]}`, { codes: chunk }, 32, nowMs));
+    }
+    if (rows.length) kvWrites.push(['cursor:ccb_quote_refresh', rows[rows.length - 1].provider_key]);
   }
 
   // 3. CMB finprod cross-section: open status='1' every 60 min; full status='0' cursor in low-peak hours.

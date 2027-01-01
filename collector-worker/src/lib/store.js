@@ -80,14 +80,19 @@ export function mergeItemArray(existing, patch) {
     out[6] = null;
   }
   const patchHasValue = patch[6] !== null || patch[7] !== null;
+  const isIsoDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const patchIsOlder = isIsoDate(existing[5]) && isIsoDate(patch[5]) && patch[5] < existing[5];
   const dateChanged = !!(patch[5] && existing[5] && String(patch[5]) !== String(existing[5]));
-  if (!patchHasValue && !patch[5] && existing[5]) {
-    // patch has no fresh NAV/wanshou and no date: preserve existing quote fields
+  if ((!patchHasValue && !patch[5] && existing[5]) || patchIsOlder) {
+    // patch has no fresh NAV/wanshou/date OR carries an older date: preserve existing fresher quote fields
     out[4] = existing[4] || patch[4];
     out[5] = existing[5];
     out[6] = existing[6];
     out[7] = existing[7];
     out[8] = existing[8];
+    if (!patchIsOlder && out[4] === 'income' && (out[8] === null || out[8] === undefined) && patch[8] !== null && patch[8] !== undefined) {
+      out[8] = patch[8];
+    }
   } else {
     if (patch[6] === null && out[4] === 'income') out[6] = null;
     // 收益指标（万份收益 w / 7日年化 y7）只能随同归属日保留；新归属日未披露该字段时必须留空，绝不把昨日指标挂到新日期上

@@ -9,6 +9,14 @@ export const CCB_AJAX_HEADERS = {
   Referer: CCB_LIST_PAGE_URL,
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
 };
+export const CCB_SALE_TRAN_URL = 'https://finance.ccb.com/tran/WCCMainPlatV5';
+export const CCB_SALE_LIST_PAGE_URL = 'https://finance.ccb.com/cn/finance/products/product_list.html';
+export const CCB_SALE_AJAX_HEADERS = {
+  Accept: 'application/json, text/javascript, */*; q=0.01',
+  'X-Requested-With': 'XMLHttpRequest',
+  Referer: CCB_SALE_LIST_PAGE_URL,
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+};
 
 export function ccbToIsoDate(value) {
   const s = String(value || '').trim();
@@ -221,9 +229,13 @@ export function parseCcbNlcq11Payload(payload) {
     seen.add(it.code);
     items.push(it);
   }
+  const totalPage = payload && !Array.isArray(payload) && typeof payload === 'object'
+    ? (Number(payload.TOTAL_PAGE || 0) || 0)
+    : 0;
   // Non-enumerable aliases allow both `res.items` and direct array usage without breaking deepEqual/JSON.
   Object.defineProperty(items, 'items', { value: items, enumerable: false });
   Object.defineProperty(items, 'total', { value: items.length, enumerable: false });
+  Object.defineProperty(items, 'totalPage', { value: totalPage, enumerable: false });
   return items;
 }
 

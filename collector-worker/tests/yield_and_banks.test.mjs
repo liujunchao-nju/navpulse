@@ -4,6 +4,8 @@ import { computeSeriesReturns, mergeExArray } from '../src/lib/yieldCalc.js';
 import { ICBC_CONSIGNMENT_ORGS, isIcbcRetailItem } from '../src/parsers/icbc.js';
 import { parseCcbNlcq11Payload } from '../src/parsers/ccb.js';
 import { executeJobByKind } from '../src/lib/jobs.js';
+import { ensurePeriodicJobs } from '../src/lib/scheduler.js';
+import { mergeItemArray, upsertCrossSection } from '../src/lib/store.js';
 import { createD1Shim } from './helpers/d1Shim.mjs';
 import { dayNum, isoFromDayNum } from '../src/lib/codec.js';
 
@@ -311,4 +313,118 @@ test('jobs ccb_curve direct GETs static history txt, saves curve and writes comp
   assert.equal(item[8], null);
   assert.equal(item[2], '建信固收');
   assert.ok(item[12][6] !== null && item[12][3] !== null && item[12][4] !== null, `ex returns filled: ${JSON.stringify(item[12])}`);
+});
+
+test('mergeItemArray: never regresses fresher quote date/nav while still merging ex & rk metadata', () => {
+  const existing = ['ccb:C1', 'C1', '建信理财1', '建信理财', 'nav', '2027-01-02', 1.052, null, null, '', 'open', 'ccb', null];
+  const stalePatch = ['ccb:C1', 'C1', 'C1', '', 'nav', '2027-01-01', 1.050, null, null, 'R2', 'unknown', 'ccb', [null, '90天', 1, 2.5, 2.8, 3.1, 2.4]];
+  const merged = mergeItemArray(existing, stalePatch);
+  assert.equal(merged[5], '2027-01-02', 'must keep fresher nd');
+  assert.equal(merged[6], 1.052, 'must keep fresher nav');
+  assert.equal(merged[9], 'R2', 'must merge rk');
+  assert.equal(merged[10], 'open', 'must keep open st');
+  assert.deepEqual(merged[12], [null, '90天', 1, 2.5, 2.8, 3.1, 2.4]);
+});
+
+test('jobs ccb_nlcq11_page merges rk/term/minBuy/ex into existing NLC165 row without clobbering fresher nd/nav and records totalPage', async () => {
+  const db = createD1Shim();
+  await upsertCrossSection(db, [{
+    key: 'ccb:JX001', code: 'JX001', name: '建信理财嘉鑫固收', mgr: '建信理财',
+    uk: 'nav', nd: '2026-12-31', nav: 1.0456, st: 'open',
+  }], 'ccb', NOW_MS);
+  const http = {
+    async request(domain, url) {
+      assert.equal(domain, 'ccb');
+      assert.ok(url.includes('TXCODE=NLCQ11') && url.includes('Sel_StCd=2') && url.includes('PAGE_JUMP=3'));
+      return {
+        status: 200,
+        text: JSON.stringify({
+          SUCCESS: 'true',
+          TOTAL_PAGE: '24',
+          PROD_INFO_GRP: [
+            {
+              IvsmPd_ECD: 'JX001', Fnd_Nm: '建信理财嘉鑫固收', Rsk_Grd_Cd: '02',
+              Ivs_Trm: '180', Txn_Num_GRP: [{ Per_Txn_LwrLmt: '100' }],
+              Pft_Pcsg_Mod: '4', Exg_Pft_Cmnt: '3.12%',
+            },
+          ],
+        }),
+      };
+    },
+  };
+  const out = await executeJobByKind('ccb_nlcq11_page', { selStCd: '2', page: 3 }, { db, http, nowMs: NOW_MS });
+  assert.equal(out.count, 1);
+  assert.equal(out.totalPage, 24);
+  const row = await db.prepare("SELECT item_json FROM col_cross_section WHERE provider_key = 'ccb:JX001'").first();
+  const item = JSON.parse(row.item_json);
+  assert.equal(item[5], '2026-12-31');
+  assert.equal(item[6], 1.0456);
+  assert.equal(item[9], 'R2');
+  assert.equal(item[12][1], '180天');
+  assert.equal(item[12][2], 100);
+  assert.equal(item[12][3], 3.12);
+  const tpRow = await db.prepare("SELECT v FROM col_kv WHERE k = 'ccb_nlcq11_tp'").first();
+  assert.equal(JSON.parse(tpRow.v)['2'], 24);
+});
+
+test('jobs ccb_quote_batch uses ccb_meta from NLC165 for 1-request static txt refresh without bloating col_curves or regressing date', async () => {
+  const db = createD1Shim();
+  const urls = [];
+  const group09 = [];
+  for (let i = 0; i < 100; i++) {
+    group09.push({ Qtn_Dt: isoOffset(AS_OF, -(100 - i)).replace(/-/g, ''), Exp_YldRto: String(1.0 + i * 0.0005) });
+  }
+  const http = {
+    async request(domain, url) {
+      urls.push(url);
+      if (url.includes('TXCODE=NLC165')) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            SUCCESS: 'true', TOTAL_REC: 1, TOTAL_PAGE: 1,
+            PROD_MARKET_LIST: [{
+              IvsmPd_ECD: 'CCB_OPEN1', Fnd_Nm: '建信稳健1号', Inst_Nm: '建信理财',
+              SubTp_ID: '01', Valt_Dt: '20261231', Unit_Ast_NetVal: '1.0888',
+              Txn_Mkt_ID: '01', FndCo_Agnc_Sale_InsID: 'A1',
+            }],
+          }),
+        };
+      }
+      if (url.endsWith('CCB_OPEN101A14009.txt')) {
+        return { status: 200, text: JSON.stringify({ Index_Group: group09 }) };
+      }
+      throw new Error(`unexpected url ${url}`);
+    },
+  };
+  await executeJobByKind('ccb_list_page', { pages: [1] }, { db, http, nowMs: NOW_MS });
+  urls.length = 0;
+  const out = await executeJobByKind('ccb_quote_batch', { codes: ['CCB_OPEN1'] }, { db, http, nowMs: NOW_MS });
+  assert.equal(out.updated, 1);
+  assert.equal(urls.length, 1, 'should use cached ccb_meta and fetch static txt in 1 request');
+  assert.ok(urls[0].endsWith('CCB_OPEN101A14009.txt'));
+
+  const curve = await db.prepare("SELECT curve_json FROM col_curves WHERE provider_key = 'ccb:CCB_OPEN1'").first();
+  assert.equal(curve, null, 'quoteOnly batch must not create new col_curves blobs for unsubscribed catalog items');
+
+  const row = await db.prepare("SELECT item_json FROM col_cross_section WHERE provider_key = 'ccb:CCB_OPEN1'").first();
+  const item = JSON.parse(row.item_json);
+  assert.equal(item[5], '2026-12-31', 'must keep fresher NLC165 date over lagging txt');
+  assert.equal(item[6], 1.0888, 'must keep fresher NLC165 nav over lagging txt');
+  assert.ok(item[12][6] !== null && item[12][3] !== null && item[12][4] !== null, 'must populate multi-period ex returns');
+});
+
+test('scheduler ensurePeriodicJobs enqueues ccb_nlcq11_page and ccb_quote_batch for open CCB products', async () => {
+  const db = createD1Shim();
+  await db.prepare("INSERT INTO col_kv(k, v) VALUES('bootstrap_done', '1')").run();
+  await upsertCrossSection(db, [
+    { key: 'ccb:OPEN_A', code: 'OPEN_A', name: '建行A', uk: 'nav', nd: '2026-12-31', nav: 1.02, st: 'open' },
+    { key: 'ccb:OPEN_B', code: 'OPEN_B', name: '建行B', uk: 'nav', nd: '2026-12-31', nav: 1.03, st: 'open' },
+    { key: 'ccb:CLOSED_C', code: 'CLOSED_C', name: '建行C', uk: 'nav', nd: '2025-01-01', nav: 1.01, st: 'closed' },
+  ], 'ccb', NOW_MS);
+  await ensurePeriodicJobs(db, NOW_MS);
+  const nlcq = await db.prepare("SELECT id, payload FROM col_jobs WHERE kind = 'ccb_nlcq11_page' ORDER BY id").all();
+  assert.equal((nlcq.results || []).length, 8);
+  const qJobs = await db.prepare("SELECT id, payload FROM col_jobs WHERE kind = 'ccb_quote_batch'").all();
+  assert.equal((qJobs.results || []).length, 1);
+  assert.deepEqual(JSON.parse(qJobs.results[0].payload).codes, ['OPEN_A', 'OPEN_B']);
 });
