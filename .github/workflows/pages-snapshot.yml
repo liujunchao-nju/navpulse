@@ -1,4 +1,4 @@
-name: 发布公开观察快照到 GitHub Pages
+name: 发布份额观测台前端与公开数据镜像到 GitHub Pages
 
 on:
   workflow_dispatch:
@@ -6,12 +6,15 @@ on:
     branches: [main]
     paths:
       - "app/**"
-      - "frontend/**"
-      - "scripts/**"
-      - ".github/workflows/**"
+      - "src/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.mjs"
+      - ".github/workflows/pages-snapshot.yml"
   schedule:
-    # 使用 UTC；对应北京时间 08:15 / 10:15 / 13:15 / 15:15 / 20:15（GitHub Actions 最短 5 分钟，高峰期可能延迟）
-    - cron: "15 0,2,5,7,12 * * *"
+    # 每天北京时间 08:23 仅把我们云端已生成的公开分片镜像一份到 GitHub Pages 作灾备兜底（不抓取任何外部银行接口）
+    - cron: "23 0 * * *"
 
 permissions:
   contents: read
@@ -29,44 +32,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
+          node-version: "22"
+          cache: npm
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: npm ci
 
-      - name: Fetch last published snapshot for fallback
-        continue-on-error: true
-        shell: bash
-        run: |
-          REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          OWNER_LOWER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          if [ "$REPO_NAME" = "$GITHUB_REPOSITORY_OWNER.github.io" ]; then
-            BASE="https://${OWNER_LOWER}.github.io"
-          else
-            BASE="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
-          fi
-          curl -fsSL --max-time 20 "${BASE}/data/snapshot.json" -o prev_published_snapshot.json || true
-          curl -fsSL --max-time 20 "${BASE}/data/ccb_pool.json" -o prev_ccb_pool.json || true
+      - name: Unit tests (core & storage & sync client)
+        run: npm run test:unit
+        continue-on-error: false
 
-      - name: Fetch public data & build static bundle
-        timeout-minutes: 20
-        run: python scripts/build_snapshot.py
+      - name: Build Vite static app
+        run: npm run build
         env:
-          PREV_SNAPSHOT_FILE: prev_published_snapshot.json
-          PREV_CCB_POOL_FILE: prev_ccb_pool.json
-          PYTHONUTF8: "1"
+          NAVPULSE_BUILD_ID: ${{ github.sha }}-${{ github.run_number }}
 
-      - name: Notify public NAV updates (optional Server酱 push, non-blocking)
-        continue-on-error: true
-        run: python scripts/notify_public_update.py
-        env:
-          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
-          PREV_SNAPSHOT_FILE: prev_published_snapshot.json
-          PUBLIC_SITE_URL: https://liujunchao-nju.github.io/navpulse/
-          PYTHONUTF8: "1"
+      - name: Mirror published public shards for same-origin fallback (pure HTTP, no upstream scraping)
+        run: node scripts/fetch_fallback_data.mjs dist_site
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -76,7 +61,6 @@ jobs:
         with:
           path: dist_site
 
-      # 同时上传一份普通 artifact（供可选的 Cloudflare Pages 备用站工作流下载完全相同的一份文件）
       - name: Upload dist_site artifact for optional mirror
         uses: actions/upload-artifact@v4
         with:

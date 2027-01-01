@@ -9,7 +9,7 @@ name: 同步同一份快照到 Cloudflare Pages 备用站（可选，配置后�
 
 on:
   workflow_run:
-    workflows: ["发布公开观察快照到 GitHub Pages"]
+    workflows: ["发布份额观测台前端与公开数据镜像到 GitHub Pages"]
     types: [completed]
   workflow_dispatch:
 

@@ -1,0 +1,13 @@
+name = "navpulse-notifier"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[triggers]
+# 北京时间 18:00~23:59（UTC 10:00~15:45）每 15 分钟巡检；北京时间 08:00~11:30（UTC 00:00~03:30）每 30 分钟补漏巡检
+crons = ["*/15 10-15 * * *", "*/30 0-3 * * *"]
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "navpulse-sync-v2"
+database_id = "f8a24e26-7590-42bb-b265-814b2c56e93e"

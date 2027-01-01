@@ -257,7 +257,13 @@ export function createMarketStore(options = {}) {
     async getInstrumentBundle(providerKey) {
       const pk = String(providerKey || '');
       if (!pk) return null;
-      await this.ensureCurveBucketsFor([pk]);
+      const grpMap = { fund: 'funds', icbc: 'icbc', ccb: 'ccb', cmb: 'cmb', bocwm: 'bocwm', tencent: 'etfs' };
+      const grp = grpMap[pk.split(':')[0]];
+      await Promise.all([
+        this.ensureCurveBucketsFor([pk]),
+        grp ? this._loadCrossGroup(grp).catch(() => {}) : Promise.resolve(),
+        this._ensureLegacySnapshot(),
+      ]);
       return this._composeInstrumentSync(pk, null);
     },
 
