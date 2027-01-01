@@ -24,6 +24,7 @@ ICBC_HEADERS = {
 
 PRODUCT_LIST_PATH = "/finance/deposit/general/productList"
 NAV_LIST_PATH = "/finance/deposit/consignment/getNetValueList"
+GENERAL_NAV_PATH = "/finance/deposit/general/getNetValue"
 
 # enroFrid 管理人代码 -> (全称, 简称)（来自官方 getLegalPersonList / getRegisterOrgInfoList）
 MANAGER_MAP: dict[str, tuple[str, str]] = {
@@ -79,7 +80,11 @@ def _parse_pct(value: Any) -> float | None:
 
 
 def _valid_iso_date(raw: Any) -> str | None:
-    s = str(raw or "").strip()[:10]
+    s = str(raw or "").strip()
+    if len(s) >= 8 and s[:8].isdigit():
+        s = f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    else:
+        s = s[:10]
     if len(s) != 10 or s[4] != "-" or s[7] != "-":
         return None
     try:
@@ -342,9 +347,10 @@ def fetch_nav_series(
     product_name = name_hint or ""
     first_meta: dict = {}
 
+    active_nav_path = NAV_LIST_PATH
     for p in range(1, page_count + 1):
         payload, meta = _post_papi(
-            NAV_LIST_PATH,
+            active_nav_path,
             {"prodId": code, "pageIndex": p, "pageSize": 20},
             archive=(p == 1),
             archive_tag="icbc_nav",
@@ -353,6 +359,22 @@ def fetch_nav_series(
             first_meta = meta
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
         raw_list = data.get("list") or data.get("rows") or []
+        if p == 1 and (not isinstance(raw_list, list) or not raw_list) and payload.get("code") == 0 and active_nav_path == NAV_LIST_PATH:
+            # 工行自营/直营零售产品（enroFrid 为空）净值挂在 general/getNetValue
+            try:
+                fb_payload, fb_meta = _post_papi(
+                    GENERAL_NAV_PATH,
+                    {"prodId": code, "pageIndex": 1, "pageSize": 20},
+                    archive=True,
+                    archive_tag="icbc_nav_general",
+                )
+                fb_data = fb_payload.get("data") if isinstance(fb_payload.get("data"), dict) else {}
+                fb_list = fb_data.get("list") or fb_data.get("rows") or []
+                if isinstance(fb_list, list) and fb_list:
+                    active_nav_path = GENERAL_NAV_PATH
+                    payload, first_meta, data, raw_list = fb_payload, fb_meta, fb_data, fb_list
+            except Exception:
+                pass
         if not isinstance(raw_list, list) or not raw_list:
             # 某页返回空列表即停止向历史深处翻页
             if p == 1 and payload.get("code") != 0:

@@ -12,6 +12,18 @@ export const ICBC_MANAGER_MAP = {
   Y04: '苏银理财', MS: '民生理财', PY8: '浦银理财',
 };
 
+// 12 家个人可买代销理财机构（saleTarget='7' 下除工银法人私募 GY 外的 enroFrid）
+export const ICBC_CONSIGNMENT_ORGS = ['Y3', 'ZY1', 'Y05', 'YZX', 'GW', 'PAWM', 'Y04', 'MS', 'EW', 'PY8', 'PWM', 'Y88'];
+
+// 个人零售可买判定：saleTarget ∈ {2,3,5,6}，或 saleTarget='7' 且 enroFrid 非空且非 GY（法人私募）
+export function isIcbcRetailItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  const st = String(item.saleTarget !== undefined ? item.saleTarget : '').trim();
+  if (st === '2' || st === '3' || st === '5' || st === '6') return true;
+  const enro = String(item.enroFrid !== undefined && item.enroFrid !== null ? item.enroFrid : '').trim();
+  return st === '7' && enro !== '' && enro !== 'GY';
+}
+
 export function icbcManagerShort(enroFrid, fallbackOrg = '') {
   const k = String(enroFrid || '').trim();
   if (ICBC_MANAGER_MAP[k]) return ICBC_MANAGER_MAP[k];
@@ -68,8 +80,10 @@ export function parseIcbcRegOrgList(payload) {
 }
 
 function validIso(raw) {
-  const s = String(raw || '').trim().slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  const s = String(raw || '').trim();
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  const d = s.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
 }
 
 export function parseIcbcNavList(payload, fallbackName = '') {

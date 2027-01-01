@@ -8,8 +8,9 @@ import {
   FUND_FIELDS, FUND_VAL_LAST_URL, LSJZ_URL, FUND_CODE_JS_URL,
   parseFundValuationLast, parseLsjz, parsePingzhongdata, parseRankHandlerHb, parseFundCatalogChunk,
 } from '../parsers/fund.js';
-import { ICBC_PAPI_BASE, ICBC_HEADERS, icbcManagerShort, parseIcbcProductList, parseIcbcNavList } from '../parsers/icbc.js';
+import { ICBC_PAPI_BASE, ICBC_HEADERS, icbcManagerShort, isIcbcRetailItem, parseIcbcProductList, parseIcbcNavList } from '../parsers/icbc.js';
 import { CCB_TRAN_URL, CCB_AJAX_HEADERS, parseCcbListPayload, parseCcbHistoryTxt, buildCcbHistorySeries } from '../parsers/ccb.js';
+import { computeSeriesReturns, mergeExArray } from './yieldCalc.js';
 import {
   finprodHeaders, cfwebHeaders, cmbPayloadOk, parseCmbFinprodPage, parseCmbFilterItems, parseCmbSaValue, parseCmbNonSaValue,
 } from '../parsers/cmb.js';
@@ -346,8 +347,6 @@ async function handleFundCatalogChunk(payload, ctx) {
   return { parsed: parsed.items.length, pos: absNextPos, done };
 }
 
-const ICBC_RETAIL_SALE_TARGETS = new Set(['2', '3', '5', '6']);
-
 async function handleIcbcListPage(payload, ctx) {
   const { db, http, nowMs } = ctx;
   const page = Math.max(1, Number(payload.page || 1));
@@ -363,10 +362,10 @@ async function handleIcbcListPage(payload, ctx) {
     method: 'POST', jsonBody: body, headers: ICBC_HEADERS, timeoutMs: 15000,
   });
   const parsed = parseIcbcProductList(data);
-  // 仅保留个人可购买渠道产品（2 个人 / 3 私银 / 5 专属 / 6 托管），剔除 1 法人、7 法人私募等非零售记录
+  // 保留个人零售（2/3/5/6）及 7 类下 12 家机构代销（enroFrid 非空且非 GY），剔除法人自营与 GY 私募
   const items = payload.retailOnly === false
     ? parsed.items
-    : parsed.items.filter((it) => ICBC_RETAIL_SALE_TARGETS.has(String(it.saleTarget || '')));
+    : parsed.items.filter((it) => isIcbcRetailItem(it));
   if (items.length) await upsertCrossSection(db, items, 'icbc', nowMs, { mergeExisting: true });
   if (parsed.pages > 0 && payload.recordPages !== false) {
     await kvSet(db, 'icbc_total_pages_retail', String(parsed.pages));
@@ -379,38 +378,81 @@ async function handleIcbcNav(payload, ctx) {
   const code = String(payload.code || '').trim();
   if (!code) return { skipped: true };
   const quoteOnly = !!payload.quoteOnly;
-  const body = quoteOnly
-    ? { prodId: code, pageIndex: 1, pageSize: 1 }
-    : { prodId: code, pageIndex: Math.max(1, Number(payload.pageIndex || 1)), pageSize: Math.min(300, Math.max(20, Number(payload.pageSize || 300))) };
-  const data = await http.requestJson('icbc', `${ICBC_PAPI_BASE}/finance/deposit/consignment/getNetValueList`, {
-    method: 'POST', jsonBody: body, headers: ICBC_HEADERS, timeoutMs: 15000,
-  });
-  const parsed = parseIcbcNavList(data, payload.name || '');
-  if (!quoteOnly) {
+  // quoteOnly 用 120 点兼顾覆盖与吞吐；完整曲线任务尊重调用方 pageSize（最高 300）以支持日频产品近 1 年年化
+  const reqPageSize = quoteOnly ? 120 : Math.min(300, Math.max(120, Number(payload.pageSize || 300)));
+  const body = {
+    prodId: code,
+    pageIndex: quoteOnly ? 1 : Math.max(1, Number(payload.pageIndex || 1)),
+    pageSize: reqPageSize,
+  };
+  // 自营（enroFrid 空）走 general/getNetValue 有全量历史；代销走 consignment/getNetValueList。失败/空互备。
+  const enro = String(payload.enroFrid === undefined || payload.enroFrid === null ? '' : payload.enroFrid).trim();
+  const channels = enro
+    ? ['consignment', 'general']
+    : ['general', 'consignment'];
+  let parsed = null;
+  let usedChannel = '';
+  let emptyParsed = null;
+  let lastErr = null;
+  for (const ch of channels) {
+    const url = ch === 'general'
+      ? `${ICBC_PAPI_BASE}/finance/deposit/general/getNetValue`
+      : `${ICBC_PAPI_BASE}/finance/deposit/consignment/getNetValueList`;
+    try {
+      const data = await http.requestJson('icbc', url, {
+        method: 'POST', jsonBody: body, headers: ICBC_HEADERS, timeoutMs: 15000,
+      });
+      const p = parseIcbcNavList(data, payload.name || '');
+      if (p.points.length) {
+        parsed = p;
+        usedChannel = ch;
+        break;
+      }
+      if (!emptyParsed) emptyParsed = p;
+    } catch (e) {
+      if (e && (e.subrequestBudget || e.circuit)) throw e;
+      lastErr = e;
+    }
+  }
+  if (!parsed) {
+    if (emptyParsed) {
+      parsed = emptyParsed;
+    } else {
+      throw lastErr || new Error(`icbc nav failed for ${code}`);
+    }
+  }
+  if (!quoteOnly && parsed.points.length) {
     await mergeAndSaveCurves(db, [{ providerKey: `icbc:${code}`, type: parsed.uk, points: parsed.points }], nowMs);
   }
+  const asOf = bjParts(nowMs).dateStr;
+  const metrics = computeSeriesReturns(parsed.points, parsed.uk, asOf);
   const last = pickEffectiveLast(parsed.points, parsed.latest, nowMs);
   const nd = last.date || '';
-  const st = quoteOnly || payload.reclassifySt !== false ? classifyRecencySt(nd, nowMs) : 'unknown';
+  const st = !nd ? 'unknown' : (quoteOnly || payload.reclassifySt !== false ? classifyRecencySt(nd, nowMs) : 'unknown');
+  const y7 = parsed.uk === 'income' ? (last.yield7d_pct ?? metrics.calcY7Compound ?? null) : null;
+  const ex = mergeExArray(null, {
+    ret1m: metrics.ret1m, ret3m: metrics.ret3m, ret1y: metrics.ret1y, ret7d: metrics.ret7d,
+  });
   const rec = {
     key: `icbc:${code}`, code, name: parsed.name || code,
     mgr: payload.mgr ? icbcManagerShort(payload.mgr) : (payload.mgrName || ''),
     uk: parsed.uk, nd,
     nav: parsed.uk === 'income' ? null : (last.unit_nav ?? null),
     w: parsed.uk === 'income' ? (last.wanshou ?? null) : null,
-    y7: parsed.uk === 'income' ? (last.yield7d_pct ?? null) : null,
+    y7,
     st,
+    ex,
   };
   await upsertCrossSection(db, [rec], 'icbc', nowMs, { mergeExisting: true });
   if (quoteOnly && nd) {
     // 若该产品已有曲线（持仓/关注），顺带追加最新一点保持曲线不断档；无曲线目录品不建大曲线
     const pt = parsed.uk === 'income'
-      ? (last.wanshou !== null && last.wanshou !== undefined ? { date: nd, wanshou: last.wanshou, yield7d_pct: last.yield7d_pct ?? null } : null)
+      ? (last.wanshou !== null && last.wanshou !== undefined ? { date: nd, wanshou: last.wanshou, yield7d_pct: y7 } : null)
       : (last.unit_nav > 0 ? { date: nd, unit_nav: last.unit_nav } : null);
     if (pt) await appendPointsToExistingCurves(db, [{ providerKey: `icbc:${code}`, point: pt }], nowMs);
   }
   await markSynResolved(db, payload.synReq, nowMs);
-  return { code, uk: parsed.uk, points: quoteOnly ? (nd ? 1 : 0) : parsed.points.length, nd, st };
+  return { code, uk: parsed.uk, points: quoteOnly ? (nd ? 1 : 0) : parsed.points.length, nd, st, channel: usedChannel || 'none' };
 }
 
 async function fetchCcbListPage(http, page, code = '') {
@@ -448,10 +490,12 @@ async function handleCcbCurve(payload, ctx) {
   let marketId = String(payload.marketId || '').trim();
   let agencyId = String(payload.agencyId || '').trim();
   let subType = String(payload.subType || '').trim();
+  let foundItem = null;
   if (!marketId || !agencyId) {
     const listRes = await fetchCcbListPage(http, 1, code);
     const found = listRes.items.find((it) => it.code.toUpperCase() === code.toUpperCase()) || listRes.items[0];
     if (found) {
+      foundItem = found;
       marketId = found.marketId; agencyId = found.agencyId; subType = found.subType;
       await upsertCrossSection(db, [found], 'ccb', nowMs, { mergeExisting: true });
       if (found.point) {
@@ -465,6 +509,15 @@ async function handleCcbCurve(payload, ctx) {
     Referer: `https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=${encodeURIComponent(code)}`,
   });
   const fetchCtrlMap = async (ctrl) => {
+    const txtUrl = `https://sinfo.ccb.com/newsinfo/finance/${code}${marketId}${agencyId}40${ctrl}.txt`;
+    // 静态历史文件可直接 GET；404 或解析失败时再按需走 NLCZST 触发/查询
+    try {
+      const direct = await http.request('ccb', txtUrl, { headers, timeoutMs: 18000 });
+      const m = parseCcbHistoryTxt(direct.text, ctrl);
+      if (m.size) return m;
+    } catch (e) {
+      if (e && (e.subrequestBudget || e.circuit)) throw e;
+    }
     try {
       const q = new URLSearchParams({
         CCB_IBSVersion: 'V5', SERVLET_NAME: 'WCCMainPlatV5', TXCODE: 'NLCZST',
@@ -473,7 +526,6 @@ async function handleCcbCurve(payload, ctx) {
       });
       const ready = await http.requestJson('ccb', `${CCB_TRAN_URL}?${q.toString()}`, { headers, timeoutMs: 15000 });
       if (String(ready.result || '').trim().toLowerCase() !== 'y') return new Map();
-      const txtUrl = `https://sinfo.ccb.com/newsinfo/finance/${code}${marketId}${agencyId}40${ctrl}.txt`;
       const txt = await http.request('ccb', txtUrl, { headers, timeoutMs: 18000 });
       try { return parseCcbHistoryTxt(txt.text, ctrl); } catch { return new Map(); }
     } catch (e) {
@@ -494,11 +546,25 @@ async function handleCcbCurve(payload, ctx) {
   if (hist.points.length) {
     await mergeAndSaveCurves(db, [{ providerKey: `ccb:${code}`, type: uk, points: hist.points }], nowMs);
     const last = pickEffectiveLast(hist.points, hist.points[hist.points.length - 1], nowMs);
+    const metrics = computeSeriesReturns(hist.points, uk, bjParts(nowMs).dateStr);
+    const ex = mergeExArray(null, {
+      ret1m: metrics.ret1m, ret3m: metrics.ret3m, ret1y: metrics.ret1y, ret7d: metrics.ret7d,
+    });
     if (last.date) {
+      // 静态历史文件更新滞后于 NLC165 时不倒退截面归属日与最新报价，仅补充 ex 区间收益
+      const fresherFound = foundItem && foundItem.nd && foundItem.nd > last.date;
+      const useNd = fresherFound ? foundItem.nd : last.date;
+      const useNav = uk === 'income' ? null : (fresherFound ? (foundItem.nav ?? last.unit_nav) : last.unit_nav);
+      const useW = uk === 'income' ? (fresherFound ? (foundItem.w ?? last.wanshou) : last.wanshou) : null;
+      const useY7 = uk === 'income' ? (fresherFound ? (foundItem.y7 ?? last.yield7d_pct ?? metrics.calcY7Compound ?? null) : (last.yield7d_pct ?? metrics.calcY7Compound ?? null)) : null;
       await upsertCrossSection(db, [{
-        key: `ccb:${code}`, code, name: payload.name || code, uk,
-        nd: last.date, nav: uk === 'income' ? null : last.unit_nav,
-        w: uk === 'income' ? last.wanshou : null, y7: uk === 'income' ? last.yield7d_pct : null, st: 'unknown',
+        key: `ccb:${code}`, code, name: payload.name || (foundItem && foundItem.name) || code, uk,
+        mgr: (foundItem && foundItem.mgr) || '',
+        nd: useNd, nav: useNav,
+        w: useW,
+        y7: useY7,
+        rk: (foundItem && foundItem.rk) || '',
+        st: 'unknown', ex,
       }], 'ccb', nowMs, { mergeExisting: true });
     }
     await markSynResolved(db, payload.synReq, nowMs);

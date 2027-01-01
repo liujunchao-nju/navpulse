@@ -16,21 +16,26 @@ export function createToastManager(state) {
 
   function push(type, text, options = {}) {
     const textStr = String(text || '');
-    // 相同文本短时间去重（复用原条目不重复刷屏）
-    const dup = state.toasts.find((t) => t.text === textStr);
-    if (dup) {
-      remove(dup.id);
+    const isActionable = !!(options.onAction || options.actionLabel);
+    // 仅普通提示按文案去重；带撤销/动作入口的提示绝不被同文案或后续提示挤掉
+    if (!isActionable) {
+      const dup = state.toasts.find((t) => !t.actionLabel && t.text === textStr);
+      if (dup) remove(dup.id);
     }
     const id = nextToastId++;
-    const life = options.life || (options.onAction ? 8000 : 2800);
+    const life = options.life || (isActionable ? 8000 : 2800);
     const item = { id, type: type || 'info', text: textStr, actionLabel: options.actionLabel || '' };
     if (options.onAction) actions.set(id, options.onAction);
     state.toasts.push(item);
 
-    // 最多同时保留 2 条不打断手边操作；优先移除不带动作按钮的普通提示，保护「撤销」入口
-    while (state.toasts.length > 2) {
-      const victim = state.toasts.find((t) => !t.actionLabel) || state.toasts[0];
-      if (victim) remove(victim.id); else break;
+    // 普通提示最多同时 2 条；撤销入口独立保护（最多 10 条兜底防爆屏，正常 8 秒过期自动清理）
+    const plainToasts = () => state.toasts.filter((t) => !t.actionLabel);
+    while (plainToasts().length > 2) {
+      remove(plainToasts()[0].id);
+    }
+    const actionToasts = () => state.toasts.filter((t) => !!t.actionLabel);
+    while (actionToasts().length > 10) {
+      remove(actionToasts()[0].id);
     }
 
     if (life > 0) {

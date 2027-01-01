@@ -15,7 +15,7 @@ const m = computed(() => app.state.modal);
         <h3 class="modal-title">补录净值 / 万份收益</h3>
         <p class="card-sub">手动补录会与公开数据合并，并按日期计算收益归属</p>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" @click="app.closeModal()"><AppIcon name="close" :size="18" /></button>
+      <button type="button" class="icon-btn" aria-label="关闭" :disabled="m.busy" @click="app.closeModal()"><AppIcon name="close" :size="18" /></button>
     </div>
 
     <div class="modal-body">
@@ -52,8 +52,8 @@ const m = computed(() => app.state.modal);
     </div>
 
     <div class="modal-foot">
-      <button type="button" class="btn btn-ghost" @click="app.closeModal()">取消</button>
-      <button type="button" class="btn btn-primary" :disabled="m.busy" @click="app.submitManualNav()">保存净值</button>
+      <button type="button" class="btn btn-ghost" :disabled="m.busy" @click="app.closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" :disabled="m.busy" @click="app.submitManualNav()"><span v-if="m.busy" class="spinner light" /> {{ m.busy ? '保存中…' : '保存净值' }}</button>
     </div>
   </div>
 </template>

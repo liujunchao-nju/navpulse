@@ -9,7 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeCrossSectionItem, sha256Hex, formatBjDateTime, toNum, toPct } from '../collector-worker/src/lib/codec.js';
 import { buildPostingsForBatch } from '../collector-worker/src/lib/search.js';
-import { ccbToIsoDate } from '../collector-worker/src/parsers/ccb.js';
+import { ccbToIsoDate, normalizeCcbNlcq11Item, parseCcbNlcq11Payload } from '../collector-worker/src/parsers/ccb.js';
+import { icbcManagerShort, isIcbcRetailItem } from '../collector-worker/src/parsers/icbc.js';
+import { computeSeriesReturns, mergeExArray } from '../collector-worker/src/lib/yieldCalc.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = process.env.NAVPULSE_BANK_COLLECT || 'C:/Users/ljcljc/AppData/Roaming/WorkDaddy/client-tmp/bank_collect';
@@ -72,14 +74,76 @@ async function buildCsGroup(group, rows) {
   return { count: rows.length, hash, parts, as_of: asOf };
 }
 
+function readJsonOptional(filename, fallback) {
+  try {
+    const p = path.join(BASE, filename);
+    if (!fs.existsSync(p)) return fallback;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (e) {
+    console.warn(`[build] optional ${filename} read failed: ${e.message}`);
+    return fallback;
+  }
+}
+
+// Apply historical return metrics (precomputed fields, ex, or raw points) onto a 13-column row.
+// Never writes y7 for nav rows; fills missing income y7 from y7_calc / compound self-calc.
+function applySeriesMetricsToRow(row, m) {
+  if (!m || typeof m !== 'object') return;
+  const src = (m.metrics && typeof m.metrics === 'object' && !Array.isArray(m.metrics))
+    ? Object.assign({}, m.metrics, m)
+    : m;
+  const uk = row[4] || src.uk || 'nav';
+  const computed = Array.isArray(src.points) && src.points.length
+    ? computeSeriesReturns(src.points, src.uk || src.unitKind || uk, todayBj)
+    : null;
+  const exSrc = Array.isArray(src.ex) ? src.ex : null;
+  const pickRet = (k, idx) => {
+    const a = toNum(src[k]);
+    if (a !== null) return a;
+    const b = exSrc ? toNum(exSrc[idx]) : null;
+    if (b !== null) return b;
+    return computed ? computed[k] : null;
+  };
+  row[12] = mergeExArray(row[12], {
+    ret1m: pickRet('ret1m', 3),
+    ret3m: pickRet('ret3m', 4),
+    ret1y: pickRet('ret1y', 5),
+    ret7d: pickRet('ret7d', 6),
+  });
+  if (uk === 'income' && (row[8] === null || row[8] === undefined)) {
+    const y7c = toNum(src.y7_calc !== undefined && src.y7_calc !== null ? src.y7_calc : (src.calcY7Compound !== undefined && src.calcY7Compound !== null ? src.calcY7Compound : src.y7));
+    const fill = y7c !== null ? y7c : (computed ? computed.calcY7Compound : null);
+    if (fill !== null && fill !== undefined) row[8] = fill;
+  }
+}
+
+function bankExtraStats(rows) {
+  const hasEx = (r, i) => Array.isArray(r[12]) && r[12][i] !== null && r[12][i] !== undefined;
+  const notNil = (v) => v !== null && v !== undefined && v !== '';
+  return {
+    has_rk: rows.filter((r) => notNil(r[9])).length,
+    has_y7_or_ret7d: rows.filter((r) => (r[8] !== null && r[8] !== undefined) || hasEx(r, 6)).length,
+    has_ret1m: rows.filter((r) => hasEx(r, 3)).length,
+    has_ret3m: rows.filter((r) => hasEx(r, 4)).length,
+    has_ret1y: rows.filter((r) => hasEx(r, 5)).length,
+  };
+}
+
 async function main() {
   console.log(`[build] today(BJ)=${todayBj}`);
   // 1. 建行数据
-  const ccbPages = JSON.parse(fs.readFileSync(path.join(BASE, 'ccb_pages.json'), 'utf8'));
+  const ccbPages = readJsonOptional('ccb_pages.json', {}) || {};
   const ccbRaw = new Map();
-  for (const p of Object.keys(ccbPages).map(Number).sort((a, b) => a - b)) {
+  const pageKeys = ccbPages && typeof ccbPages === 'object' ? Object.keys(ccbPages).filter((k) => /^\d+$/.test(k)) : [];
+  for (const p of pageKeys.map(Number).sort((a, b) => a - b)) {
     for (const r of (ccbPages[String(p)].rows || [])) {
       const code = String(r.IvsmPd_ECD || '').trim();
+      if (code) ccbRaw.set(code, r);
+    }
+  }
+  if (Array.isArray(ccbPages)) {
+    for (const r of ccbPages) {
+      const code = String(r && r.IvsmPd_ECD || '').trim();
       if (code) ccbRaw.set(code, r);
     }
   }
@@ -116,24 +180,134 @@ async function main() {
     ccbByKey.set(`ccb:${code}`, encodeCrossSectionItem(rec));
     ccbFresh++;
   }
+
+  // 1b. NLCQ11 补充风险等级、期限、起购额、官方年化与 open 在售状态
+  const nlcq11Raw = readJsonOptional('ccb_nlcq11.json', null);
+  let ccbNlcq11Merged = 0, ccbNlcq11Added = 0;
+  if (nlcq11Raw) {
+    let entries = [];
+    if (Array.isArray(nlcq11Raw)) entries = nlcq11Raw.map((v) => [null, v]);
+    else if (Array.isArray(nlcq11Raw.items)) entries = nlcq11Raw.items.map((v) => [null, v]);
+    else if (Array.isArray(nlcq11Raw.list)) entries = nlcq11Raw.list.map((v) => [null, v]);
+    else if (nlcq11Raw.PROD_INFO_GRP) {
+      entries = parseCcbNlcq11Payload(nlcq11Raw).map((v) => [null, v]);
+    } else if (typeof nlcq11Raw === 'object') entries = Object.entries(nlcq11Raw);
+    for (const [mapKey, eRaw] of entries) {
+      const e = (eRaw && typeof eRaw === 'object') ? eRaw : {};
+      const codeHint = String(e.code || e.IvsmPd_ECD || mapKey || '').trim();
+      if (!codeHint) continue;
+      const item = normalizeCcbNlcq11Item(e.code || e.IvsmPd_ECD ? e : Object.assign({ IvsmPd_ECD: codeHint }, e));
+      if (!item) continue;
+      const key = `ccb:${item.code}`;
+      const prev = ccbByKey.get(key);
+      if (prev && Array.isArray(prev)) {
+        const row = prev.slice();
+        if (item.rk) row[9] = item.rk;
+        row[10] = item.st || 'open';
+        if (row[4] === 'income' && item.y7 !== null && item.y7 !== undefined) row[8] = item.y7;
+        row[12] = mergeExArray(row[12], item.ex || {
+          termText: item.termText, minBuy: item.minBuy, ret1m: item.ret1m, ret3m: item.ret3m, ret1y: item.ret1y, ret7d: item.ret7d,
+        });
+        ccbByKey.set(key, row);
+      } else {
+        ccbByKey.set(key, encodeCrossSectionItem({
+          key, code: item.code, name: item.name, mgr: item.mgr, uk: item.uk,
+          nd: item.nd || '', nav: item.nav ?? null, w: item.w ?? null,
+          y7: item.uk === 'income' ? item.y7 : null,
+          rk: item.rk, st: item.st || 'open', src: 'ccb', ex: item.ex,
+        }));
+        ccbNlcq11Added++;
+      }
+      ccbNlcq11Merged++;
+    }
+  }
+
+  // 1c. 历史折算收益合并（ret7d/ret1m/ret3m/ret1y 与现金类缺失 y7）
+  const ccbHistRaw = readJsonOptional('ccb_history_metrics.json', null);
+  let ccbHistMerged = 0;
+  if (ccbHistRaw) {
+    let entries = [];
+    if (Array.isArray(ccbHistRaw)) entries = ccbHistRaw.map((v) => [null, v]);
+    else if (Array.isArray(ccbHistRaw.items)) entries = ccbHistRaw.items.map((v) => [null, v]);
+    else if (typeof ccbHistRaw === 'object') {
+      const obj = ccbHistRaw.byCode && typeof ccbHistRaw.byCode === 'object' ? ccbHistRaw.byCode : ccbHistRaw;
+      entries = Object.entries(obj);
+    }
+    for (const [mapKey, m] of entries) {
+      if (!m || typeof m !== 'object') continue;
+      const code = String(m.code || mapKey || '').replace(/^ccb:/, '').trim();
+      if (!code) continue;
+      const row = ccbByKey.get(`ccb:${code}`);
+      if (!row || !Array.isArray(row)) continue;
+      applySeriesMetricsToRow(row, m);
+      ccbHistMerged++;
+    }
+  }
+
   const ccbRows = Array.from(ccbByKey.values());
   let ccbIncome = 0, ccbNoQuote = 0;
   for (const row of ccbRows) {
     if (row[4] === 'income') ccbIncome++;
     if (row[4] === 'income' ? row[7] === null || row[7] === undefined : row[6] === null || row[6] === undefined) ccbNoQuote++;
   }
-  console.log(`[build] CCB merged: d1_base=${d1CcbCount} fresh_raw=${ccbFresh} total=${ccbRows.length} income=${ccbIncome} noQuote=${ccbNoQuote}`);
+  console.log(`[build] CCB merged: d1_base=${d1CcbCount} fresh_raw=${ccbFresh} nlcq11=${ccbNlcq11Merged}(new ${ccbNlcq11Added}) hist=${ccbHistMerged} total=${ccbRows.length} income=${ccbIncome} noQuote=${ccbNoQuote}`);
 
   // 2. 工行数据
-  const icbcCat = JSON.parse(fs.readFileSync(path.join(BASE, 'icbc_catalog.json'), 'utf8'));
-  let icbcQuotes = {};
-  try { icbcQuotes = JSON.parse(fs.readFileSync(path.join(BASE, 'icbc_quotes.json'), 'utf8')); } catch (e) { icbcQuotes = {}; }
+  const icbcCatMap = new Map();
+  const addIcbcCatalog = (src, filterRetail) => {
+    let entries = [];
+    if (Array.isArray(src)) entries = src.map((v) => [null, v]);
+    else if (src && Array.isArray(src.items)) entries = src.items.map((v) => [null, v]);
+    else if (src && typeof src === 'object') entries = Object.entries(src);
+    for (const [mapKey, vRaw] of entries) {
+      const v = (vRaw && typeof vRaw === 'object') ? vRaw : { name: String(vRaw || '') };
+      const code = String(v.code || v.prodId || mapKey || '').replace(/^icbc:/, '').trim();
+      if (!code) continue;
+      if (filterRetail && v.saleTarget !== undefined && v.saleTarget !== null && !isIcbcRetailItem(v)) continue;
+      const prev = icbcCatMap.get(code) || {};
+      const enro = v.enroFrid !== undefined && v.enroFrid !== null ? String(v.enroFrid).trim() : (prev.enroFrid || '');
+      const name = String(v.name || v.prodName || '').trim() || prev.name || code;
+      const mgr = String(v.mgr || '').trim() || (enro ? icbcManagerShort(enro) : (prev.mgr || ''));
+      icbcCatMap.set(code, { name, mgr, enroFrid: enro, rk: v.rk || prev.rk || '' });
+    }
+  };
+  const icbcCatBase = readJsonOptional('icbc_catalog.json', {});
+  addIcbcCatalog(icbcCatBase, true);
+  const icbcBaseCount = icbcCatMap.size;
+  addIcbcCatalog(readJsonOptional('icbc_consignment_catalog.json', null), true);
+  const icbcConsignAdded = icbcCatMap.size - icbcBaseCount;
+
+  const icbcQuotes = readJsonOptional('icbc_quotes.json', {}) || {};
   const icbcRows = [];
   let icbcQuoted = 0, icbcIncome = 0, icbcNoQuote = 0, icbcEmpty = 0;
-  for (const [code, c] of Object.entries(icbcCat)) {
-    const q = icbcQuotes[code] || {};
+  for (const [code, c] of icbcCatMap.entries()) {
+    const q = icbcQuotes[code] || icbcQuotes[`icbc:${code}`] || {};
     let uk = 'nav', nd = '', nav = null, w = null, y7 = null;
-    if (q && q.ok && !q.empty) {
+    let metrics = null;
+    if (q && q.ok !== false && Array.isArray(q.points) && q.points.length) {
+      const sortedPts = q.points.filter((p) => p && p.date).slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+      let lastPt = null;
+      for (let i = sortedPts.length - 1; i >= 0; i--) {
+        if (String(sortedPts[i].date).slice(0, 10) <= todayBj) { lastPt = sortedPts[i]; break; }
+      }
+      if (q.uk === 'income' || q.uk === 'nav') uk = q.uk;
+      else if (q.tableType !== undefined && q.tableType !== null && q.tableType !== '') uk = String(q.tableType) === '0' ? 'income' : 'nav';
+      else if (lastPt && (lastPt.wanshou !== undefined || lastPt.w !== undefined)) uk = 'income';
+      if (lastPt) {
+        nd = String(lastPt.date || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(nd) || nd > todayBj) nd = '';
+      }
+      if (uk === 'income') {
+        w = lastPt && nd ? toNum(lastPt.wanshou !== undefined ? lastPt.wanshou : lastPt.w) : null;
+        y7 = lastPt && nd ? toNum(lastPt.yield7d_pct !== undefined ? lastPt.yield7d_pct : lastPt.y7) : null;
+        if (w !== null || y7 !== null) icbcQuoted++; else icbcNoQuote++;
+      } else {
+        nav = lastPt && nd ? toNum(lastPt.unit_nav !== undefined ? lastPt.unit_nav : lastPt.nav) : null;
+        if (nav !== null && nav <= 0) nav = null;
+        if (nav !== null) icbcQuoted++; else icbcNoQuote++;
+      }
+      metrics = computeSeriesReturns(q.points, uk, todayBj);
+    } else if (q && q.ok && !q.empty) {
       const isIncome = String(q.tableType) === '0';
       const dRaw = String(q.workDate || '').slice(0, 10);
       nd = /^\d{4}-\d{2}-\d{2}$/.test(dRaw) ? dRaw : '';
@@ -141,17 +315,35 @@ async function main() {
       if (isIncome) { uk = 'income'; w = val; y7 = toPct(q.totValue); if (val !== null) icbcQuoted++; else icbcNoQuote++; }
       else { uk = 'nav'; nav = val !== null && val > 0 ? val : null; if (nav !== null) icbcQuoted++; else icbcNoQuote++; }
     } else if (q && q.ok && q.empty) { icbcEmpty++; icbcNoQuote++; } else { icbcNoQuote++; }
+
+    const exBase = Array.isArray(q.ex) ? q.ex : null;
+    const pickRet = (k, idx) => {
+      const a = toNum(q[k]);
+      if (a !== null) return a;
+      const b = exBase ? toNum(exBase[idx]) : null;
+      if (b !== null) return b;
+      return metrics ? metrics[k] : null;
+    };
+    const ex = mergeExArray(exBase, {
+      ret1m: pickRet('ret1m', 3),
+      ret3m: pickRet('ret3m', 4),
+      ret1y: pickRet('ret1y', 5),
+      ret7d: pickRet('ret7d', 6),
+    });
+    if (uk === 'income' && y7 === null) {
+      y7 = toNum(q.y7_calc) ?? (metrics ? metrics.calcY7Compound : null);
+    }
     if (uk === 'income') icbcIncome++;
     const rec = {
       key: `icbc:${code}`, code,
       name: String(c.name || code).trim() || code,
       mgr: String(c.mgr || '').trim(),
       uk, nd, nav: uk === 'income' ? null : nav, w: uk === 'income' ? w : null, y7: uk === 'income' ? y7 : null,
-      rk: '', st: recencySt(nd), src: 'icbc',
+      rk: c.rk || '', st: recencySt(nd), src: 'icbc', ex,
     };
     icbcRows.push(encodeCrossSectionItem(rec));
   }
-  console.log(`[build] ICBC catalog=${Object.keys(icbcCat).length} quoted=${icbcQuoted} income=${icbcIncome} noQuote=${icbcNoQuote} empty=${icbcEmpty}`);
+  console.log(`[build] ICBC catalog=${icbcCatMap.size}(base ${icbcBaseCount} + consign ${icbcConsignAdded}) quoted=${icbcQuoted} income=${icbcIncome} noQuote=${icbcNoQuote} empty=${icbcEmpty}`);
 
   // 3. 读取当前旧 manifest 与保留组数据
   const oldManifest = await fetchJson('manifest.json');
@@ -274,6 +466,14 @@ async function main() {
   }
   fs.writeFileSync(path.join(OUT, 'overlay_kv_bulk.json'), JSON.stringify(overlayBulk), 'utf8');
 
+  // 安全护栏：必需基础数据不足时拒绝生成清库指令，防止误删 D1 整行数据
+  if (ccbRows.length < 100 && !process.env.NAVPULSE_ALLOW_TINY_OVERLAY) {
+    throw new Error(`CCB merged rows too small (${ccbRows.length}); aborting overlay & D1 delete generation`);
+  }
+  if (icbcRows.length < 100 && !process.env.NAVPULSE_ALLOW_TINY_OVERLAY) {
+    throw new Error(`ICBC merged rows too small (${icbcRows.length}); aborting overlay & D1 delete generation`);
+  }
+
   // 9. 待回写 D1 分块（解冻后由 collector cron 自动导入）
   const pendingEntries = [];
   const chunkIds = ['delete:icbc', 'delete:ccb'];
@@ -305,6 +505,7 @@ async function main() {
       no_quote: ccbNoQuote,
       as_of: ccbEntry.as_of,
       parts: ccbEntry.parts.length,
+      ...bankExtraStats(ccbRows),
     },
     icbc: {
       total: icbcRows.length,
@@ -315,6 +516,7 @@ async function main() {
       no_quote: icbcNoQuote,
       as_of: icbcEntry.as_of,
       parts: icbcEntry.parts.length,
+      ...bankExtraStats(icbcRows),
     },
     search: { count: allRows.length, row_blocks: rowBlocks, cp_prefixes: cpPrefixes.length },
     overlay_keys: overlayBulk.length,

@@ -42,7 +42,7 @@ function openTx(it) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in cmp.matrix" :key="row.label">
+            <tr v-for="row in cmp.matrix" :key="row.key || row.label">
               <td class="sticky-col cmp-label">{{ row.label }}</td>
               <td v-for="(cell, ci) in row.cells" :key="cmp.items[ci] ? cmp.items[ci].key : ci" class="cmp-cell">{{ cell }}</td>
             </tr>

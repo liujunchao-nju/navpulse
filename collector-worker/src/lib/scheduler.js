@@ -143,7 +143,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
     for (let k = 0; k < 8; k++) {
       const p = cur;
       cur = cur % totalPages + 1;
-      newJobs.push(simpleJob('icbc', 'icbc_list_page', `retail_p${p}`, { page: p, saleTarget: '2,3,5,6', retailOnly: true, pageSize: 50 }, 35));
+      newJobs.push(simpleJob('icbc', 'icbc_list_page', `retail_p${p}`, { page: p, saleTarget: '2,3,5,6,7', retailOnly: true, pageSize: 50 }, 35));
     }
     kvWrites.push(['cursor:icbc_list_page', String(cur)]);
   }
@@ -162,7 +162,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
     for (const row of rows) {
       const pk = String(row.provider_key || '');
       const code = pk.slice(pk.indexOf(':') + 1);
-      if (code) newJobs.push(simpleJob('icbc', 'icbc_quote', `rot_${code}`, { code, quoteOnly: true, pageSize: 1 }, 30, nowMs));
+      if (code) newJobs.push(simpleJob('icbc', 'icbc_quote', `rot_${code}`, { code, quoteOnly: true, pageSize: 120 }, 30, nowMs));
     }
     if (rows.length) kvWrites.push(['cursor:icbc_quote_refresh', rows[rows.length - 1].provider_key]);
   }

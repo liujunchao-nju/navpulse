@@ -103,10 +103,10 @@ watch(() => app.state.modal.type, (nv) => {
         </div>
         <div class="side-toggle-row">
           <button type="button" class="side-mini-btn" title="深浅色切换" @click="app.toggleTheme()">
-            <AppIcon :name="s.theme === 'dark' ? 'sun' : 'moon'" :size="15" /> {{ s.theme === 'dark' ? '浅色' : '深色' }}
+            <span class="icon-slot"><transition name="icon-swap" mode="out-in"><AppIcon :key="'t' + s.theme" :name="s.theme === 'dark' ? 'sun' : 'moon'" :size="15" /></transition></span> {{ s.theme === 'dark' ? '浅色' : '深色' }}
           </button>
           <button type="button" class="side-mini-btn" :title="s.hideAmounts ? '显示金额' : '隐藏金额'" @click="app.toggleHideAmounts()">
-            <AppIcon :name="s.hideAmounts ? 'eyeOff' : 'eye'" :size="15" /> {{ s.hideAmounts ? '显金额' : '防窥' }}
+            <span class="icon-slot"><transition name="icon-swap" mode="out-in"><AppIcon :key="'h' + s.hideAmounts" :name="s.hideAmounts ? 'eyeOff' : 'eye'" :size="15" /></transition></span> {{ s.hideAmounts ? '显金额' : '防窥' }}
           </button>
         </div>
         <div class="side-legal">本地账本 · 加密同步可选</div>
@@ -125,10 +125,10 @@ watch(() => app.state.modal.type, (nv) => {
         <GlobalSearch />
         <div class="topbar-actions">
           <button type="button" class="icon-btn" :title="s.hideAmounts ? '显示金额' : '隐藏金额（防窥）'" :aria-label="s.hideAmounts ? '显示金额' : '隐藏金额'" @click="app.toggleHideAmounts()">
-            <AppIcon :name="s.hideAmounts ? 'eyeOff' : 'eye'" :size="18" />
+            <span class="icon-slot"><transition name="icon-swap" mode="out-in"><AppIcon :key="'h' + s.hideAmounts" :name="s.hideAmounts ? 'eyeOff' : 'eye'" :size="18" /></transition></span>
           </button>
           <button type="button" class="icon-btn" title="切换深浅色" aria-label="切换深浅色" @click="app.toggleTheme()">
-            <AppIcon :name="s.theme === 'dark' ? 'sun' : 'moon'" :size="18" />
+            <span class="icon-slot"><transition name="icon-swap" mode="out-in"><AppIcon :key="'t' + s.theme" :name="s.theme === 'dark' ? 'sun' : 'moon'" :size="18" /></transition></span>
           </button>
           <button type="button" class="btn btn-soft btn-sm" @click="app.openModal('pasteImport')">导入持仓</button>
         </div>
@@ -146,10 +146,10 @@ watch(() => app.state.modal.type, (nv) => {
           </div>
           <div class="mobile-brand-actions">
             <button type="button" class="icon-btn" :aria-label="s.hideAmounts ? '显示金额' : '隐藏金额'" @click="app.toggleHideAmounts()">
-              <AppIcon :name="s.hideAmounts ? 'eyeOff' : 'eye'" :size="18" />
+              <span class="icon-slot"><transition name="icon-swap" mode="out-in"><AppIcon :key="'h' + s.hideAmounts" :name="s.hideAmounts ? 'eyeOff' : 'eye'" :size="18" /></transition></span>
             </button>
             <button type="button" class="icon-btn" aria-label="切换深浅色" @click="app.toggleTheme()">
-              <AppIcon :name="s.theme === 'dark' ? 'sun' : 'moon'" :size="18" />
+              <span class="icon-slot"><transition name="icon-swap" mode="out-in"><AppIcon :key="'t' + s.theme" :name="s.theme === 'dark' ? 'sun' : 'moon'" :size="18" /></transition></span>
             </button>
           </div>
         </div>
@@ -194,4 +194,6 @@ watch(() => app.state.modal.type, (nv) => {
 .boot-loading .sk { height: 12px; border-radius: 6px; background: var(--skeleton-bg); margin: 0 auto 10px; width: 72%; }
 .boot-loading .sk.short { width: 48%; margin-bottom: 18px; }
 .boot-error { display: grid; gap: 12px; justify-items: center; font-size: 13px; line-height: 1.6; color: var(--risk); }
+.icon-slot { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; }
+.side-mini-btn .icon-slot { width: 15px; height: 15px; }
 </style>

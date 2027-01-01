@@ -110,7 +110,7 @@
 .grid-2-3 { display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
 .alloc-list { display: grid; gap: 17px; padding-top: 6px; }
 .alloc-track { height: 9px; background: var(--seg-bg); border-radius: 99px; overflow: hidden; }
-.alloc-fill { height: 100%; border-radius: 99px; transition: width 400ms var(--ease-out); }
+.alloc-fill { width: 100%; height: 100%; border-radius: 99px; transform-origin: left center; transform: scaleX(0); transition: transform var(--motion-base, 220ms) var(--ease-out); }
 .alloc-empty { text-align: center; padding: 22px 8px 12px; display: grid; gap: 12px; justify-items: center; }
 .alloc-illus { display: flex; align-items: flex-end; gap: 7px; height: 54px; }
 .alloc-illus span { width: 28px; border-radius: 6px 6px 2px 2px; background: var(--primary-soft); }
@@ -266,7 +266,7 @@
   .mobile-brand-actions { display: flex; gap: 2px; }
   .mobile-search-sticky { position: sticky; top: 0; z-index: 35; background: var(--bg); padding: 4px 12px 10px; }
   .mobile-search-sticky .gsearch { max-width: none; }
-  .mobile-search-sticky .gsearch-input { background: var(--surface); font-size: 13px; }
+  .mobile-search-sticky .gsearch-input { background: var(--surface); font-size: 16px; }
   .mobile-search-sticky .gsearch-add { padding: 0 11px; font-size: 12.5px; }
 
   .page-content { padding: 12px 12px calc(96px + env(safe-area-inset-bottom)); max-width: none; }
@@ -356,4 +356,23 @@
   .backup-grid { grid-template-columns: 1fr; }
   .kv-grid { grid-template-columns: 1fr; }
   .mine-title-with-icon { align-items: flex-start; }
+}
+
+/* UX v2 选品减负与防窥细节 */
+.watch-empty-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
+.page-jump { display: inline-flex; align-items: center; gap: 5px; }
+.page-num { min-width: 28px; height: 28px; padding: 0 7px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12.5px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.page-num:hover { background: var(--surface-hover); color: var(--text); }
+.page-num.active { background: var(--primary-soft); color: var(--accent); font-weight: 600; }
+.page-num-input { width: 58px !important; height: 30px !important; padding: 3px 6px !important; font-size: 12.5px !important; text-align: center; }
+.watch-metric-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.metric-caliber-note { font-size: 11.5px; color: var(--text-secondary); line-height: 1.6; margin-top: 10px; }
+.cal-signal-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; }
+.cal-signal-dot.dot-up { background: var(--up); }
+.cal-signal-dot.dot-down { background: var(--down); }
+.cal-signal-dot.dot-zero { background: var(--text-tertiary); }
+.chart-privacy-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 11.5px; color: var(--text-tertiary); }
+.drawer-grabber { flex-shrink: 0; }
+@media (max-width: 900px) {
+  .topbar .gsearch-input { font-size: 16px; }
 }

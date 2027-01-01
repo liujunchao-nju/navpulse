@@ -2,6 +2,7 @@
 // 严格遵循 src/contracts/SHARDS.md 与 INTERFACES.md 第 5 节
 import { bucketOf, unpackCurve, decodeCrossRow, crossRowToInstrumentParts } from './shardCodec.js';
 import { cacheGet, cacheSet } from './persistentCache.js';
+import { getSortValue } from './metricPresentation.js';
 
 const DEFAULT_PRIMARY_SHARDS = 'https://navpulse-sync-web.pages.dev/shards/';
 const DEFAULT_SYNC_API = 'https://navpulse-sync-web.pages.dev';
@@ -317,6 +318,12 @@ export function createMarketStore(options = {}) {
         provider_key: pk, name: pk.split(':')[1] || pk, asset_type: 'bank_wealth',
         unit_kind: pk.startsWith('fund:') ? 'nav' : 'nav', currency: 'CNY', price_map: {}, income_map: {}, change_pct_map: {},
         data_tier: 'directory_only', cross_info: {},
+        term_text: (localExtra && localExtra.term_text) || '',
+        min_buy: (localExtra && localExtra.min_buy !== undefined) ? localExtra.min_buy : null,
+        ret_7d_pct: (localExtra && localExtra.ret_7d_pct) ?? null,
+        ret_1m_pct: (localExtra && localExtra.ret_1m_pct) ?? null,
+        ret_3m_pct: (localExtra && localExtra.ret_3m_pct) ?? null,
+        ret_1y_pct: (localExtra && localExtra.ret_1y_pct) ?? null,
       };
       if (!base.name || base.name === pk.split(':')[1]) {
         if (localExtra && localExtra.name) base.name = localExtra.name;
@@ -484,6 +491,13 @@ export function createMarketStore(options = {}) {
         wanshou: c.wanshou,
         yield7d_pct: c.yield7d_pct,
         nav_date: c.nav_date,
+        ret_7d_pct: c.ret_7d_pct,
+        ret_1m_pct: c.ret_1m_pct,
+        ret_3m_pct: c.ret_3m_pct,
+        ret_1y_pct: c.ret_1y_pct,
+        term_text: c.term_text || '',
+        min_buy: c.min_buy,
+        reg_code: c.reg_code || '',
         data_tier: dataTier,
         in_cross_section: dataTier !== 'directory_only',
         in_curve_pool: hasCurve,
@@ -653,7 +667,12 @@ export function createMarketStore(options = {}) {
           title: inst.name, code_label: inst.share_code || aliasKey.split(':')[1],
           subtitle: `${inst.share_code || ''} · 已按 App 展示代码自动匹配份额代码 ${aliasKey.split(':')[1]}`,
           unit_kind: inst.unit_kind, asset_type: inst.asset_type, data_tier: inst.data_tier,
-          action_label: '添加',
+          action_label: '添加', alias_matched: true,
+          nav_date: inst.as_of_cross || '', risk_level: inst.risk_level || '',
+          latest_nav: inst.unit_kind === 'income' ? null : (inst.cross_info && inst.cross_info.unit_nav) ?? null,
+          term_text: inst.term_text || '', min_buy: inst.min_buy !== undefined ? inst.min_buy : null,
+          ret_7d_pct: inst.ret_7d_pct ?? null, ret_1m_pct: inst.ret_1m_pct ?? null,
+          ret_3m_pct: inst.ret_3m_pct ?? null, ret_1y_pct: inst.ret_1y_pct ?? null,
         };
         return { items: [cand], hint: `已自动匹配到份额代码 ${aliasKey.split(':')[1]}（${inst.name}），可直接添加。` };
       }
@@ -753,6 +772,7 @@ export function createMarketStore(options = {}) {
       const onlyOpen = filter.only_open !== false; // 默认只看开放中/可购，除调用方显式关闭
       const sortBy = filter.sort_by || 'date';
       const out = [];
+      const riskSet = new Set();
       for (const g of groups) {
         const arr = this._crossParts.get(g) || [];
         for (const part of arr) {
@@ -761,6 +781,7 @@ export function createMarketStore(options = {}) {
             const st = r[10] || 'unknown';
             if (onlyOpen && st !== 'open' && st !== 'unknown') continue;
             if (filter.only_open_strict && st !== 'open') continue;
+            if (r[9]) riskSet.add(String(r[9]));
             if (filter.manager && String(r[3] || '').indexOf(filter.manager) < 0) continue;
             if (filter.risk_level && String(r[9] || '') !== filter.risk_level) continue;
             if (filter.unit_kind === 'income' && r[4] !== 'income') continue;
@@ -793,18 +814,16 @@ export function createMarketStore(options = {}) {
       const cmp = (a, b) => {
         if (sortBy === 'code') return String(a.code_label).localeCompare(String(b.code_label));
         if (sortBy === 'name') return String(a.title).localeCompare(String(b.title), 'zh-CN');
-        if (sortBy === 'yield7d' || sortBy === 'y7_desc') return numCmp(a.yield7d_pct, b.yield7d_pct, true) || tieBreak(a, b);
-        if (sortBy === 'yield7d_asc' || sortBy === 'y7_asc') return numCmp(a.yield7d_pct, b.yield7d_pct, false) || tieBreak(a, b);
-        if (sortBy === 'wanshou' || sortBy === 'wanshou_desc') return numCmp(a.wanshou, b.wanshou, true) || tieBreak(a, b);
-        if (sortBy === 'wanshou_asc') return numCmp(a.wanshou, b.wanshou, false) || tieBreak(a, b);
-        if (sortBy === 'unit_nav' || sortBy === 'nav_desc') return numCmp(a.latest_nav, b.latest_nav, true) || tieBreak(a, b);
-        if (sortBy === 'unit_nav_asc') return numCmp(a.latest_nav, b.latest_nav, false) || tieBreak(a, b);
-        return tieBreak(a, b);
+        if (sortBy === 'date') return tieBreak(a, b);
+        const asc = sortBy === 'y7_asc' || String(sortBy).endsWith('_asc');
+        const isKnownNumeric = ['yield7d', 'y7_desc', 'wanshou', 'wanshou_desc', 'unit_nav', 'nav_desc', 'ret1m', 'ret3m', 'ret1y', 'ret7d', 'ret_1m', 'ret_3m', 'ret_1y', 'ret_7d'].includes(sortBy) || ['yield7d_asc', 'wanshou_asc', 'unit_nav_asc', 'ret1m_asc', 'ret3m_asc', 'ret1y_asc', 'ret7d_asc'].includes(sortBy);
+        if (!isKnownNumeric) return tieBreak(a, b);
+        return numCmp(getSortValue(a, sortBy), getSortValue(b, sortBy), !asc) || tieBreak(a, b);
       };
       out.sort(cmp);
       const offset = Math.max(0, Number(filter.offset || 0));
       const limit = Math.min(200, Math.max(1, Number(filter.limit || 50)));
-      return { items: out.slice(offset, offset + limit), total: out.length, offset, limit, groups };
+      return { items: out.slice(offset, offset + limit), total: out.length, offset, limit, groups, available_risks: Array.from(riskSet).sort() };
     },
 
     async getDistributionStats(filter = {}) {
@@ -846,23 +865,36 @@ export function createMarketStore(options = {}) {
       const pk = String(providerKey || '');
       await this.ensureCurveBucketsFor([pk]);
       const inst = this._composeInstrumentSync(pk, null);
-      if (inst.has_curve && inst.curve_points >= 5) return { available: true, data_tier: 'full_series', message: '已加载公开历史曲线。' };
-      // 提交公开代码到云端订阅队列（只提交公开代码，不含任何份额/金额）
+      if (inst.has_curve && inst.curve_points >= 5) return { available: true, ok: true, subscribed: false, data_tier: 'full_series', message: '已加载公开历史曲线。' };
+      // 提交公开代码到云端订阅队列（只提交公开代码，不含任何份额/金额）；只有接口 2xx 成功才声称已提交
       const parts = pk.split(':');
       const sc = (inst.share_code || parts[1] || '').replace(/[^A-Za-z0-9]/g, '');
+      let subscribed = false;
+      let failReason = '';
       if (sc && sc.length >= 2) {
         try {
-          await fetch(this.syncApiBase + '/api/subscribe-code', {
+          const r = await fetch(this.syncApiBase + '/api/subscribe-code', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ items: [{ code: sc, provider_hint: parts[0] || '' }] }),
           });
-        } catch (e) {}
+          if (r && r.ok) subscribed = true;
+          else failReason = '服务返回 HTTP ' + (r ? r.status : '未知');
+        } catch (e) {
+          failReason = '网络异常（' + ((e && e.message) || '连接失败') + '）';
+        }
+      } else {
+        failReason = '缺少可识别的产品代码';
       }
-      const msg = inst.data_tier === 'cross_section'
-        ? '已获取最新公开净值截面并自动更新；90 天历史曲线已提交云端采集队列，回填完成后自动显示。'
-        : '已提交云端采集队列订阅该产品历史曲线，完成后自动更新；当前暂缺最新净值截面时请先用补录净值核对。';
-      return { available: inst.data_tier === 'cross_section', data_tier: inst.data_tier, message: msg };
+      const hasCrossNav = inst.data_tier === 'cross_section';
+      const msg = subscribed
+        ? (hasCrossNav
+          ? '已获取最新公开净值截面并自动更新；历史曲线订阅已提交云端采集队列，回填完成后自动显示。'
+          : '已提交云端采集队列订阅该产品历史曲线，完成后自动更新；当前暂缺最新净值截面时请先用补录净值核对。')
+        : (hasCrossNav
+          ? '已获取最新公开净值截面；但历史曲线订阅未提交成功（' + failReason + '），可稍后重试。'
+          : '历史曲线订阅未提交成功（' + failReason + '），请稍后重试；急用可先手动补录净值。');
+      return { available: hasCrossNav, ok: subscribed || hasCrossNav, subscribed, data_tier: inst.data_tier, message: msg };
     },
 
     async subscribeCodes(list) {

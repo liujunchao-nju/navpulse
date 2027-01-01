@@ -1,12 +1,13 @@
 <script setup>
-import { ref, computed, onBeforeUnmount } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useApp } from '../runtime/useApp.js';
 import AppIcon from './AppIcon.vue';
 
-const props = defineProps({ placeholder: { type: String, default: '搜名称 / 份额代码 / 基金代码' } });
+const props = defineProps({ placeholder: { type: String, default: '搜产品名或份额代码' } });
 const app = useApp();
 const openLocal = ref(false);
 const inputRef = ref(null);
+const rootRef = ref(null);
 let debTimer = null;
 
 const s = computed(() => app.state.search);
@@ -26,11 +27,18 @@ function onFocus() {
   if (s.value.query && s.value.results.length) openLocal.value = true;
 }
 
-function onEnter() {
+async function onEnter() {
   if (debTimer) clearTimeout(debTimer);
-  if (s.value.query.trim()) {
+  const q = s.value.query.trim();
+  if (!q) return;
+  const ok = await app.quickAddFromText(q);
+  if (ok) {
     openLocal.value = false;
-    app.quickAddFromText(s.value.query.trim());
+    if (inputRef.value) inputRef.value.blur();
+  } else {
+    // 模糊词不直接添加，保持候选展开供用户核对点选
+    openLocal.value = true;
+    s.value.open = true;
   }
 }
 
@@ -45,11 +53,27 @@ function addItem(item, openTx) {
   app.addCandidate(item, { openTxAfter: openTx });
 }
 
-onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
+function onDocPointerDown(e) {
+  const root = rootRef.value;
+  // 隐藏的桌面/移动镜像实例绝不干扰可见实例的下拉框
+  if (!root || root.offsetParent === null) return;
+  if (!(openLocal.value || s.value.open)) return;
+  if (e.target && root.contains(e.target)) return;
+  closeDrop();
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') document.addEventListener('pointerdown', onDocPointerDown, true);
+});
+
+onBeforeUnmount(() => {
+  if (debTimer) clearTimeout(debTimer);
+  if (typeof document !== 'undefined') document.removeEventListener('pointerdown', onDocPointerDown, true);
+});
 </script>
 
 <template>
-  <div class="gsearch">
+  <div ref="rootRef" class="gsearch">
     <div class="gsearch-bar">
       <div class="gsearch-input-wrap">
         <AppIcon name="search" :size="16" class="gsearch-icon" />
@@ -65,7 +89,7 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
           @keydown.esc.stop.prevent="closeDrop"
         />
         <span v-if="s.searching" class="spinner gsearch-spin" />
-        <button v-else-if="s.query" type="button" class="gsearch-clear" aria-label="清空搜索" @click="s.query = ''; s.results = []; closeDrop()">
+        <button v-else-if="s.query" type="button" class="gsearch-clear" aria-label="清空搜索" @click="s.query = ''; app.searchProducts('', { target: 'search' }); closeDrop()">
           <AppIcon name="close" :size="13" />
         </button>
       </div>
@@ -73,10 +97,6 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
         <AppIcon name="plus" :size="15" /> <span>快速添加</span>
       </button>
     </div>
-
-    <teleport to="body">
-      <div v-if="openLocal && s.open" class="search-mask" @click="closeDrop" />
-    </teleport>
 
     <transition name="drop">
       <div v-if="openLocal && s.open" class="gsearch-drop card-elevated">
@@ -111,6 +131,7 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
 </template>
 
 <style scoped>
-.drop-enter-active, .drop-leave-active { transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); }
+.drop-enter-active { transition: opacity 170ms var(--ease-out), transform 170ms var(--ease-out); }
+.drop-leave-active { transition: opacity 120ms var(--ease-in-out), transform 120ms var(--ease-in-out); }
 .drop-enter-from, .drop-leave-to { opacity: 0; transform: translateY(-6px); }
 </style>

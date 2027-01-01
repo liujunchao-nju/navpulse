@@ -4,6 +4,8 @@ import { createToastManager } from './toast.js';
 import { encodeLedgerToken, decodeLedgerToken, decodeFragmentPack, extractFragmentParam, encodePairBundle, decodePairBundle, bytesToB64Url, b64UrlToBytes } from './tokenCodec.js';
 import { parseSmartPaste } from './pasteParser.js';
 import { ensureEntityUids } from './syncDiff.js';
+import { resolveConfirmedFields } from '../core/domain.js';
+import { getSortValue, getIntervalValue, intervalLabel, fmtPct, fmtMinBuyText, pickerItemMetrics, compareMatrixFor, caliberSummary } from '../data/metricPresentation.js';
 
 const LEGACY_SYNC_LS_KEY = 'navpulse_sync_cfg_v1';
 const LS_PREFS_KEY = 'navpulse_ui_prefs_v2';
@@ -36,22 +38,16 @@ function sortWatchlistPicker(items, sortBy) {
     const d = desc ? y - x : x - y;
     return Math.abs(d) < 1e-12 ? 0 : d;
   };
-  const m = (it) => it.metrics || {};
-  const map = {
-    yield7d: [(it) => m(it).yield7d_pct, true], y7_desc: [(it) => m(it).yield7d_pct, true],
-    yield7d_asc: [(it) => m(it).yield7d_pct, false], y7_asc: [(it) => m(it).yield7d_pct, false],
-    wanshou: [(it) => m(it).wanshou, true], wanshou_desc: [(it) => m(it).wanshou, true],
-    wanshou_asc: [(it) => m(it).wanshou, false],
-    unit_nav: [(it) => m(it).unit_nav, true], nav_desc: [(it) => m(it).unit_nav, true],
-    unit_nav_asc: [(it) => m(it).unit_nav, false],
-  };
-  const rule = map[sortBy];
+  const asc = sortBy === 'y7_asc' || String(sortBy || '').endsWith('_asc');
+  const isNumSort = !['date', 'code', 'name', ''].includes(sortBy);
   return items.slice().sort((a, b) => {
-    if (rule) {
-      const d = numCmp(rule[0](a), rule[0](b), rule[1]);
+    if (sortBy === 'code') return String(a.code_label || '').localeCompare(String(b.code_label || ''));
+    if (sortBy === 'name') return String(a.name || a.title || '').localeCompare(String(b.name || b.title || ''), 'zh-CN');
+    if (isNumSort) {
+      const d = numCmp(getSortValue(a, sortBy), getSortValue(b, sortBy), !asc);
       if (d) return d;
     }
-    const da = m(a).as_of || '', db = m(b).as_of || '';
+    const da = (a.metrics && a.metrics.as_of) || a.nav_date || '', db = (b.metrics && b.metrics.as_of) || b.nav_date || '';
     if (da !== db) return da < db ? 1 : -1;
     return String(a.code_label).localeCompare(String(b.code_label));
   });
@@ -106,10 +102,12 @@ export function createAppRuntime(deps = {}) {
 
       picker: {
         tab: 'ccb', keyword: '', manager: '', risk: '', onlyIncome: false, onlyOpen: true,
-        sortBy: 'date',
+        sortBy: 'date', interval: '7d', available_risks: [],
         page: 1, pageSize: 40, items: [], total: 0, loading: false, dist: null,
         watchTab: 'all',
       },
+
+      refreshing: false,
 
       compare: { keys: [], items: [], matrix: [], open: false },
 
@@ -502,6 +500,14 @@ export function createAppRuntime(deps = {}) {
             manager_short: inst.manager_org || (inst.cross_info && inst.cross_info.manager) || '',
             channel_org: inst.channel_org || '', risk_level: inst.risk_level || '', open_status: inst.open_status || 'unknown',
             data_tier: inst.data_tier || 'manual', metrics: m,
+            provider: inst.provider || pk.split(':')[0],
+            term_text: inst.term_text || (inst.cross_info && inst.cross_info.term_text) || '',
+            min_buy: inst.min_buy !== undefined && inst.min_buy !== null ? inst.min_buy : (inst.cross_info ? inst.cross_info.min_buy : null),
+            reg_code: inst.reg_code || (inst.cross_info && inst.cross_info.reg_code) || '',
+            ret_7d_pct: inst.ret_7d_pct ?? (inst.cross_info ? inst.cross_info.ret_7d_pct : null),
+            ret_1m_pct: inst.ret_1m_pct ?? (inst.cross_info ? inst.cross_info.ret_1m_pct : null),
+            ret_3m_pct: inst.ret_3m_pct ?? (inst.cross_info ? inst.cross_info.ret_3m_pct : null),
+            ret_1y_pct: inst.ret_1y_pct ?? (inst.cross_info ? inst.cross_info.ret_1y_pct : null),
           };
         }).filter(Boolean);
 
@@ -621,58 +627,109 @@ export function createAppRuntime(deps = {}) {
     },
 
     async refreshMarket({ silent = true } = {}) {
+      if (this._refreshMarketLock || this.state.refreshing) return { updated: false, ok: false, skipped: true, message: '正在更新中，请勿重复点击' };
+      this._refreshMarketLock = true;
+      this.state.refreshing = true;
       try {
         const r = await this.market.refresh({ force: !silent });
         this.state.marketStatus = this.market.getStatus();
         await this.loadAll({ silent: true });
         if (!silent) {
-          if (r.updated) this.toast('ok', r.message || '已更新公开净值数据');
-          else this.toast('info', r.message || '已检查最新公开数据');
+          if (r && r.updated) this.toast('ok', r.message || '已更新公开净值数据');
+          else this.toast('info', (r && r.message) || '已检查最新公开数据（本次无新增披露）');
         }
         return r;
       } catch (e) {
-        if (!silent) this.toast('error', '更新失败：' + (e.message || e));
-        return { updated: false, message: String(e.message || e) };
+        const msg = '更新失败：' + (e && e.message ? e.message : String(e));
+        if (!silent) this.toast('error', msg);
+        return { updated: false, ok: false, message: msg };
+      } finally {
+        this._refreshMarketLock = false;
+        this.state.refreshing = false;
       }
     },
 
     // ---------------- 搜索与添加 ----------------
     async searchProducts(query, { target = 'search' } = {}) {
       const q = String(query === undefined ? this.state.search.query : query).trim();
-      if (target === 'search') { this.state.search.query = q; if (!q) { this.state.search.results = []; this.state.search.hint = ''; this.state.search.open = false; return []; } this.state.search.searching = true; }
-      const seq = Date.now() + Math.random();
-      this._lastSearchToken = seq;
+      const seqs = this._searchSeqs || (this._searchSeqs = { search: 0, modal: 0, tx: 0 });
+      const seq = (seqs[target] || 0) + 1;
+      seqs[target] = seq;
+      if (target === 'search') {
+        this.state.search.query = q;
+        if (!q) { this.state.search.results = []; this.state.search.hint = ''; this.state.search.open = false; this.state.search.searching = false; return []; }
+        this.state.search.searching = true;
+      } else if (target === 'modal') {
+        this.state.modal.payload = Object.assign({}, this.state.modal.payload || {}, { searching: true, query: q });
+      } else if (target === 'tx') {
+        this.state.txDraft.instSearching = true;
+      }
       try {
         const r = await this.market.search(q, { limit: 20 });
-        if (this._lastSearchToken !== seq) return r.items || [];
+        const items = r.items || [];
+        if (seqs[target] !== seq) return items;
         if (target === 'search') {
-          this.state.search.results = r.items || [];
+          this.state.search.results = items;
           this.state.search.hint = r.hint || '';
           this.state.search.open = true;
-          this.state.search.searching = false;
         } else if (target === 'modal') {
-          this.state.modal.payload = Object.assign({}, this.state.modal.payload || {}, { searchResults: r.items || [], hint: r.hint || '', searching: false, query: q });
+          this.state.modal.payload = Object.assign({}, this.state.modal.payload || {}, { searchResults: items, hint: r.hint || '', query: q });
         } else if (target === 'tx') {
-          this.state.txDraft.instResults = r.items || [];
-          this.state.txDraft.instSearching = false;
+          this.state.txDraft.instResults = items;
         }
-        return r.items || [];
+        return items;
       } catch (e) {
-        if (target === 'search') { this.state.search.searching = false; this.state.search.hint = e.message || String(e); }
+        if (seqs[target] !== seq) return [];
+        if (target === 'search') { this.state.search.hint = e.message || String(e); this.state.search.results = []; }
+        else if (target === 'modal') { this.state.modal.payload = Object.assign({}, this.state.modal.payload || {}, { hint: e.message || String(e), searchResults: [] }); }
         return [];
+      } finally {
+        if (seqs[target] === seq) {
+          if (target === 'search') this.state.search.searching = false;
+          else if (target === 'modal') { if (this.state.modal.payload) this.state.modal.payload.searching = false; }
+          else if (target === 'tx') this.state.txDraft.instSearching = false;
+        }
       }
     },
 
     async quickAddFromText(q) {
-      const list = await this.searchProducts(q, { target: 'search' });
+      const rawQ = String(q || '').trim();
+      if (!rawQ) return false;
+      const prevSeq = (this._searchSeqs && this._searchSeqs.search) || 0;
+      const list = await this.searchProducts(rawQ, { target: 'search' });
+      const curSeq = (this._searchSeqs && this._searchSeqs.search) || 0;
+      if (curSeq > prevSeq + 1 || (this.state.search.query && this.state.search.query.trim() !== rawQ)) return false;
       if (!list || !list.length) {
-        this.openModal('addProduct', { query: q });
-        this.toast('info', '没有直接命中的精确项，已打开添加面板供你确认份额');
+        this.openModal('addProduct', { query: rawQ });
+        this.toast('info', '没有直接命中的产品，已打开添加面板供你核对份额');
         return false;
       }
-      const qLow = String(q).trim().toLowerCase();
-      const exact = list.find((c) => String(c.code_label || '').toLowerCase() === qLow) || list[0];
-      return this.addCandidate(exact);
+      // 已验证别名映射命中（market.search 别名分支返回唯一项且带 alias_matched）
+      const aliasTarget = this.market && this.market.aliases ? this.market.aliases[rawQ.toUpperCase()] : null;
+      if (aliasTarget) {
+        const aliasHit = list.find((c) => c.provider_key === aliasTarget) || (list.length === 1 && list[0].alias_matched ? list[0] : null);
+        if (aliasHit) return this.addCandidate(aliasHit);
+      }
+      // 仅「唯一精确代码命中」才直接添加；模糊名称/多产品同码一律只展示候选让用户点选
+      const qLow = rawQ.toLowerCase();
+      const exactMatches = list.filter((c) => {
+        const pk = String(c.provider_key || '').toLowerCase();
+        return String(c.code_label || '').toLowerCase() === qLow
+          || String(c.share_code || '').toLowerCase() === qLow
+          || String(c.fund_code || '').toLowerCase() === qLow
+          || pk === qLow;
+      });
+      const uniqKeys = Array.from(new Set(exactMatches.map((c) => c.provider_key).filter(Boolean)));
+      if (uniqKeys.length === 1) {
+        const exactCand = exactMatches.find((c) => c.provider_key === uniqKeys[0]);
+        return this.addCandidate(exactCand);
+      }
+      this.state.search.query = rawQ;
+      this.state.search.results = list;
+      this.state.search.open = true;
+      this.state.search.hint = '请输入完整份额代码以一键添加，或在下方候选中核对后点选「添加」';
+      this.toast('info', '回车快捷添加仅支持精确份额代码；请从候选列表核对后点选添加');
+      return false;
     },
 
     async addCandidate(cand, { openTxAfter = false, silent = false } = {}) {
@@ -726,7 +783,7 @@ export function createAppRuntime(deps = {}) {
     async subscribeCandidateCurve(cand) {
       if (!cand || !cand.provider_key) return;
       const r = await this.market.ensureCurve(cand.provider_key);
-      this.toast(r.available ? 'ok' : 'info', r.message || '已提交曲线订阅');
+      this.toast(r.subscribed || r.available ? 'ok' : 'info', r.message || '已处理曲线订阅');
       await this.loadAll({ silent: true });
     },
 
@@ -758,41 +815,83 @@ export function createAppRuntime(deps = {}) {
     // ---------------- 选品页 ----------------
     async loadPicker(opts = {}) {
       const p = this.state.picker;
+      const seq = (this._pickerSeq || 0) + 1;
+      this._pickerSeq = seq;
       if (!opts.silent) p.loading = true;
       try {
-        if (p.tab === 'watch') {
-          const kw = p.keyword.trim().toLowerCase();
-          const items = this.state.watchlistItems.filter((it) => !kw || `${it.name} ${it.code_label}`.toLowerCase().includes(kw));
-          p.items = sortWatchlistPicker(items, p.sortBy);
-          p.total = p.items.length;
+        const snap = { tab: p.tab, keyword: p.keyword, manager: p.manager, risk: p.risk, onlyIncome: p.onlyIncome, onlyOpen: p.onlyOpen, sortBy: p.sortBy || 'date', page: p.page || 1, pageSize: p.pageSize || 40 };
+        if (snap.tab === 'watch') {
+          const kw = String(snap.keyword || '').trim().toLowerCase();
+          const allWatch = this.state.watchlistItems || [];
+          const risks = Array.from(new Set(allWatch.map((it) => it.risk_level).filter(Boolean))).sort();
+          let items = allWatch.filter((it) => !kw || `${it.name} ${it.code_label}`.toLowerCase().includes(kw));
+          if (snap.risk) items = items.filter((it) => it.risk_level === snap.risk);
+          if (snap.onlyIncome) items = items.filter((it) => it.unit_kind === 'income');
+          const sorted = sortWatchlistPicker(items, snap.sortBy);
+          if (seq !== this._pickerSeq) return;
+          p.items = sorted.slice((snap.page - 1) * snap.pageSize, snap.page * snap.pageSize);
+          p.total = sorted.length;
+          p.available_risks = risks;
           p.dist = null;
           return;
         }
         // 基金中性筛选映射到 funds 组；icbc/ccb/cmb 对应银行组；etf 用 tencent 组
         const groupMap = { ccb: 'ccb', icbc: 'icbc', cmb: 'cmb', fund: 'funds', boc: 'bocwm', etf: 'etfs' };
-        const group = groupMap[p.tab] || 'ccb';
-        const onlyOpen = p.tab === 'fund' || p.tab === 'etf' ? false : p.onlyOpen;
-        const r = await this.market.getCrossSection({
-          group, keyword: p.keyword, manager: p.manager, risk_level: p.risk,
-          unit_kind: p.onlyIncome ? 'income' : undefined,
-          sort_by: p.sortBy || 'date',
-          only_open: onlyOpen, offset: (p.page - 1) * p.pageSize, limit: p.pageSize,
-        });
+        const group = groupMap[snap.tab] || 'ccb';
+        const onlyOpen = snap.tab === 'fund' || snap.tab === 'etf' ? false : snap.onlyOpen;
+        const [r, dist] = await Promise.all([
+          this.market.getCrossSection({
+            group, keyword: snap.keyword, manager: snap.manager, risk_level: snap.risk,
+            unit_kind: snap.onlyIncome ? 'income' : undefined,
+            sort_by: snap.sortBy,
+            only_open: onlyOpen, offset: (snap.page - 1) * snap.pageSize, limit: snap.pageSize,
+          }).catch((e) => ({ __err: e })),
+          (snap.onlyIncome || snap.tab === 'ccb' || snap.tab === 'icbc')
+            ? this.market.getDistributionStats({ group, keyword: snap.keyword, manager: snap.manager, risk_level: snap.risk, unit_kind: 'income', only_open: onlyOpen }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (r && r.__err) {
+          if (seq === this._pickerSeq) this.toast('error', '选品加载失败：' + ((r.__err && r.__err.message) || String(r.__err)));
+          return;
+        }
+        if (seq !== this._pickerSeq) return;
         p.items = (r.items || []).map((c) => Object.assign({}, c, { ref: c.provider_key, share_code: c.share_code || c.code_label, isWatched: this.state.watchlist.indexOf(c.provider_key) >= 0 }));
         p.total = r.total || 0;
-        // 分布统计只对万份收益型做分位（口径纯净）
-        if (p.onlyIncome || p.tab === 'ccb' || p.tab === 'icbc') {
-          p.dist = await this.market.getDistributionStats({ group, keyword: p.keyword, manager: p.manager, risk_level: p.risk, unit_kind: 'income', only_open: onlyOpen });
-        } else p.dist = null;
+        p.available_risks = Array.isArray(r.available_risks) ? r.available_risks.slice() : [];
+        p.dist = dist;
       } finally {
-        p.loading = false;
+        if (seq === this._pickerSeq) p.loading = false;
       }
     },
 
     setPickerFilter(patch) {
-      Object.assign(this.state.picker, patch || {});
-      if (!('page' in (patch || {}))) this.state.picker.page = 1;
+      const p = this.state.picker;
+      const next = Object.assign({}, patch || {});
+      if (next.tab && next.tab !== p.tab) {
+        next.risk = '';
+        next.manager = '';
+        next.page = 1;
+        if (next.tab === 'etf') next.onlyIncome = false;
+        const sb = next.sortBy !== undefined ? next.sortBy : p.sortBy;
+        if (next.tab === 'etf' && String(sb || '').indexOf('wanshou') === 0) next.sortBy = 'date';
+      }
+      Object.assign(p, next);
+      if (!('page' in next)) p.page = 1;
       return this.loadPicker();
+    },
+
+    setPickerInterval(interval) {
+      const iv = ['7d', '1m', '3m', '1y'].includes(interval) ? interval : '7d';
+      const p = this.state.picker;
+      const patch = { interval: iv };
+      const sortMap = { '7d': 'yield7d', '1m': 'ret1m', '3m': 'ret3m', '1y': 'ret1y' };
+      const curSort = String(p.sortBy || 'date');
+      const family = ['yield7d', 'yield7d_asc', 'y7_desc', 'y7_asc', 'ret1m', 'ret1m_asc', 'ret3m', 'ret3m_asc', 'ret1y', 'ret1y_asc'];
+      if (family.includes(curSort)) {
+        const isAsc = curSort.endsWith('_asc') || curSort === 'y7_asc';
+        patch.sortBy = sortMap[iv] + (isAsc ? '_asc' : '');
+      }
+      return this.setPickerFilter(patch);
     },
 
     // 排序是用户自主的横向对比工具，不构成收益排名推荐
@@ -804,19 +903,39 @@ export function createAppRuntime(deps = {}) {
         wanshou_desc: ['wanshou', 'wanshou_asc'],
         unit_nav: ['unit_nav', 'unit_nav_asc'],
         nav_desc: ['nav_desc', 'unit_nav_asc'],
+        ret1m: ['ret1m', 'ret1m_asc'],
+        ret3m: ['ret3m', 'ret3m_asc'],
+        ret1y: ['ret1y', 'ret1y_asc'],
       };
       let next = sortBy;
       if (toggle && pairs[sortBy]) {
         const pair = pairs[sortBy];
         next = this.state.picker.sortBy === pair[0] ? pair[1] : pair[0];
       }
-      return this.setPickerFilter({ sortBy: next });
+      const patch = { sortBy: next };
+      const ivFromSort = {
+        yield7d: '7d', yield7d_asc: '7d', y7_desc: '7d', y7_asc: '7d',
+        ret1m: '1m', ret1m_asc: '1m',
+        ret3m: '3m', ret3m_asc: '3m',
+        ret1y: '1y', ret1y_asc: '1y',
+      };
+      if (ivFromSort[next]) patch.interval = ivFromSort[next];
+      return this.setPickerFilter(patch);
     },
 
     pickerPage(delta) {
       const p = this.state.picker;
       const pages = Math.max(1, Math.ceil((p.total || 0) / p.pageSize));
       p.page = Math.min(pages, Math.max(1, p.page + delta));
+      return this.loadPicker();
+    },
+
+    setPickerPage(pageNum) {
+      const p = this.state.picker;
+      const pages = Math.max(1, Math.ceil((p.total || 0) / (p.pageSize || 40)));
+      const n = Math.min(pages, Math.max(1, Number(pageNum) || 1));
+      if (n === p.page && p.items && p.items.length) return Promise.resolve();
+      p.page = n;
       return this.loadPicker();
     },
 
@@ -831,76 +950,80 @@ export function createAppRuntime(deps = {}) {
         if (c.keys.length >= 4) { this.toast('info', '一次最多并排对比 4 只产品'); return; }
         c.keys.push(pk);
       }
-      this._rebuildCompare();
+      return this._rebuildCompare();
     },
 
-    clearCompare() { this.state.compare.keys = []; this._rebuildCompare(); },
+    clearCompare() { this._compareSeq = (this._compareSeq || 0) + 1; this.state.compare.keys = []; this.state.compare.items = []; this.state.compare.matrix = []; },
 
     async _rebuildCompare() {
       const c = this.state.compare;
-      const insts = await Promise.all(c.keys.map(async (pk) => {
+      const seq = (this._compareSeq || 0) + 1;
+      this._compareSeq = seq;
+      const keys = c.keys.slice(0, 4);
+      if (!keys.length) { c.items = []; c.matrix = []; return; }
+      const insts = await Promise.all(keys.map(async (pk) => {
         const b = await this.market.getInstrumentBundle(pk);
         const m = b ? this.core.computeInstrumentMetrics(b, todayLocalIso()) : {};
         const ci = (b && b.cross_info) || {};
+        const openLabel = ({ open: '开放中', unopen: '未开放', closed: '已终止' }[b && b.open_status] || '以银行 App 为准');
         return {
-          key: pk, name: (b && b.name) || pk, code: (b && b.share_code) || pk.split(':')[1],
-          unit_kind: (b && b.unit_kind) || 'nav', mgr: (b && b.manager_org) || '', data_tier: (b && b.data_tier) || 'manual',
-          metrics: m, ci, open_status: (b && b.open_status) || 'unknown', risk_level: (b && b.risk_level) || '',
+          key: pk, ref: pk, provider_key: pk, provider: (b && b.provider) || pk.split(':')[0], asset_type: b && b.asset_type,
+          name: (b && b.name) || pk, code: (b && b.share_code) || pk.split(':')[1], share_code: (b && b.share_code) || pk.split(':')[1], code_label: (b && b.share_code) || pk.split(':')[1],
+          unit_kind: (b && b.unit_kind) || 'nav', mgr: (b && b.manager_org) || '', manager_short: (b && b.manager_org) || '', data_tier: (b && b.data_tier) || 'manual',
+          data_tier_label: ({ full_series: '曲线+截面自动更新', cross_section: '截面净值自动更新', directory_only: '仅目录(需订阅)', manual: '手动维护' }[(b && b.data_tier)] || '手动维护'),
+          metrics: m, ci, cross_info: ci, open_status: (b && b.open_status) || 'unknown', open_label: openLabel, risk_level: (b && b.risk_level) || '',
+          term_text: (b && b.term_text) || ci.term_text || '', min_buy: b && b.min_buy !== undefined && b.min_buy !== null ? b.min_buy : ci.min_buy,
+          series: (b && b.series) || [],
+          nav_date: m.as_of || (b && b.as_of_cross) || '',
+          track_index_name: b && b.track_index_name,
         };
       }));
+      if (seq !== this._compareSeq) return;
       c.items = insts;
-      const fmtOrDash = (v, suffix = '', d = 4) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) ? '—' : (Number(v).toFixed ? Number(Number(v).toFixed(d)) : v) + suffix;
-      c.matrix = [
-        { label: '份额代码', cells: insts.map((i) => i.code) },
-        { label: '管理人', cells: insts.map((i) => i.mgr || '—') },
-        { label: '数据口径', cells: insts.map((i) => i.unit_kind === 'income' ? '万份收益型' : '单位净值型') },
-        { label: '风险等级', cells: insts.map((i) => i.risk_level || '—') },
-        { label: '当前开放状态', cells: insts.map((i) => ({ open: '开放中', unopen: '未开放', closed: '已终止' }[i.open_status] || '以银行 App 为准')) },
-        { label: '数据更新能力', cells: insts.map((i) => ({ full_series: '曲线+截面自动更新', cross_section: '截面净值自动更新', directory_only: '仅目录(需订阅)', manual: '手动维护' }[i.data_tier] || i.data_tier)) },
-        { label: '最新万份收益', cells: insts.map((i) => i.unit_kind === 'income' ? fmtOrDash(i.metrics.wanshou, ' 元') : '—') },
-        { label: '官方 7 日年化', cells: insts.map((i) => fmtOrDash(i.metrics.yield7d_pct, '%')) },
-        { label: '近 7 日复利自算年化', cells: insts.map((i) => fmtOrDash(i.metrics.calc_yield7d_compound_pct, '%')) },
-        { label: '近 7 日平均万份收益', cells: insts.map((i) => fmtOrDash(i.metrics.avg7_wanshou, '')) },
-        { label: '近 1 月参考区间收益', cells: insts.map((i) => i.ci && i.ci.ret_1m_pct !== null && i.ci.ret_1m_pct !== undefined ? fmtOrDash(i.ci.ret_1m_pct, '%', 2) : '—') },
-        { label: '净值/数据归属日', cells: insts.map((i) => i.metrics.as_of || i.ci.as_of || '—') },
-        { label: '数据滞后情况', cells: insts.map((i) => i.metrics.stale_days === null || i.metrics.stale_days === undefined ? '—' : (i.metrics.stale_days <= 1 ? '正常（T+1内）' : `滞后 ${i.metrics.stale_days} 天`)) },
-      ];
+      c.matrix = compareMatrixFor(insts);
     },
 
-    openCompareView() { this.state.compare.open = true; },
+    openCompareView() { this.state.compare.open = true; return this._rebuildCompare(); },
     closeCompareView() { this.state.compare.open = false; },
 
     // ---------------- 详情 ----------------
     async openDetail(keyOrPos) {
       const pk = typeof keyOrPos === 'string' ? keyOrPos : (keyOrPos.ref || keyOrPos.instrument_id || keyOrPos.provider_key);
       if (!pk) return;
+      const seq = (this._detailSeq || 0) + 1;
+      this._detailSeq = seq;
       this.state.detail.open = true;
       this.state.detail.key = String(pk);
       this.state.detail.loading = true;
+      this.state.detail.instrument = null;
+      this.state.detail.metrics = null;
+      this.state.detail.series = [];
       try {
         const inst = await this.market.getInstrumentBundle(String(pk));
+        if (seq !== this._detailSeq) return inst;
         this.state.detail.instrument = inst;
         this.state.detail.metrics = inst ? this.core.computeInstrumentMetrics(inst, todayLocalIso()) : null;
         this.state.detail.series = (inst && inst.series) || [];
         this.state.detail.data_tier = (inst && inst.data_tier) || 'manual';
+        return inst;
       } finally {
-        this.state.detail.loading = false;
+        if (seq === this._detailSeq) this.state.detail.loading = false;
       }
     },
-    closeDetail() { this.state.detail.open = false; },
+    closeDetail() { this._detailSeq = (this._detailSeq || 0) + 1; this.state.detail.open = false; this.state.detail.loading = false; },
 
     async subscribeDetailCurve() {
       const pk = this.state.detail.key;
       if (!pk) return;
       const r = await this.market.ensureCurve(pk);
-      this.toast('ok', r.message || '已提交曲线订阅');
+      this.toast(r.subscribed || r.available ? 'ok' : 'info', r.message || '已处理曲线订阅');
     },
 
     // ---------------- 弹窗与记账表单 ----------------
     openModal(type, payload = null) {
       this.state.modal = { type, payload, busy: false, error: '' };
       if (type === 'addProduct') {
-        this.state.modal.payload = { query: '', searchResults: [], hint: '', searching: false, manualName: '', manualCode: '', manualProvider: 'fund', ...((payload && typeof payload === 'object') ? payload : { query: String(payload || '') }) };
+        this.state.modal.payload = { query: '', searchResults: [], hint: '', searching: false, manualName: '', manualCode: '', manualProvider: 'fund', manualUnitKind: 'nav', ...((payload && typeof payload === 'object') ? payload : { query: String(payload || '') }) };
       }
     },
 
@@ -911,26 +1034,29 @@ export function createAppRuntime(deps = {}) {
 
     openTxModal(opts = {}) {
       const inst = opts.provider_key || opts.ref || opts.instrument_id ? opts : null;
-      const d = this.state.txDraft;
       const today = todayLocalIso();
       const presetKey = inst ? (inst.provider_key || inst.ref || inst.instrument_id) : '';
       const defaultCh = (inst && inst.channel_org) || this._lastChannelOrg() || '工商银行';
+      const uk = (inst && inst.unit_kind) || 'nav';
+      const refNav = (inst && inst.metrics && inst.metrics.unit_nav) || (inst && inst.latest_nav) || (inst && inst.current_price) || '';
+      const rawSide = (inst && inst.side) || 'BUY';
       this.state.txDraft = {
-        side: (inst && inst.side) || 'BUY',
+        side: uk === 'income' && rawSide === 'DIVIDEND' ? 'BUY' : rawSide,
         instrument_id: presetKey || '',
         instrument_title: (inst && (inst.title || inst.name)) || '',
-        instrument_unit_kind: (inst && inst.unit_kind) || 'nav',
+        instrument_unit_kind: uk,
         asset_type: (inst && inst.asset_type) || 'bank_wealth',
         channel_org: defaultCh,
         order_date: today,
         amount: '',
         shares: '',
-        nav: (inst && inst.metrics && inst.metrics.unit_nav) || (inst && inst.current_price) || '',
+        nav: '',
+        _refNav: refNav !== '' && refNav !== null && refNav !== undefined ? String(refNav) : '',
         fee: '0',
         note: '',
-        confirmedMode: 'pending',
+        confirmedMode: uk === 'income' ? 'confirmed' : 'pending',
         _sharesManual: false,
-        _navAutoFilled: !!(inst && ((inst.metrics && inst.metrics.unit_nav) || inst.current_price)),
+        _navAutoFilled: false,
         instResults: [],
         instQuery: '',
         instSearching: false,
@@ -954,34 +1080,47 @@ export function createAppRuntime(deps = {}) {
       if (!cand) return;
       const pk = cand.provider_key || (cand.ref);
       if (!pk) { this.toast('info', '该产品来源未确定，请先在“添加产品”中确认'); return; }
-      this.state.txDraft.instrument_id = pk;
-      this.state.txDraft.instrument_title = cand.title || cand.name || pk;
-      this.state.txDraft.instrument_unit_kind = cand.unit_kind || 'nav';
-      this.state.txDraft.asset_type = cand.asset_type || 'bank_wealth';
-      if (this.state.txDraft.confirmedMode === 'confirmed') {
+      const d = this.state.txDraft;
+      d.instrument_id = pk;
+      d.instrument_title = cand.title || cand.name || pk;
+      d.instrument_unit_kind = cand.unit_kind || 'nav';
+      d.asset_type = cand.asset_type || 'bank_wealth';
+      if (d.instrument_unit_kind === 'income') {
+        if (d.side === 'DIVIDEND') d.side = 'BUY';
+        d.confirmedMode = 'confirmed';
+      }
+      const navCandidate = cand.latest_nav || (cand.metrics && cand.metrics.unit_nav) || '';
+      if (navCandidate !== '' && navCandidate !== null) d._refNav = String(navCandidate);
+      if (d.confirmedMode === 'confirmed' && d.instrument_unit_kind !== 'income') {
         if (cand.nav_date || cand.metrics || cand.latest_nav) {
-          this.state.txDraft.nav = String(cand.latest_nav || (cand.metrics && cand.metrics.unit_nav) || this.state.txDraft.nav || '');
-          this.state.txDraft._navAutoFilled = true;
+          d.nav = String(cand.latest_nav || (cand.metrics && cand.metrics.unit_nav) || d.nav || '');
+          d._navAutoFilled = true;
         }
       } else {
-        // 在途模式不写入隐藏 nav 字段，只展示参考信息，杜绝历史净值误参与确认
-        this.state.txDraft.nav = '';
-        this.state.txDraft._navAutoFilled = false;
+        // 在途模式与万份收益型不写入隐藏 nav 字段，杜绝历史净值误参与确认
+        d.nav = '';
+        d._navAutoFilled = false;
       }
       this._recalcAutoShares();
-      this.state.txDraft.instResults = [];
-      this.state.txDraft.instQuery = '';
+      d.instResults = [];
+      d.instQuery = '';
       this._recalcTxPreview();
     },
 
     async searchTxInstrument(q) {
+      const seq = (this._txInstSeq || 0) + 1;
+      this._txInstSeq = seq;
       this.state.txDraft.instQuery = q;
-      if (!q || !q.trim()) { this.state.txDraft.instResults = []; return; }
+      if (!q || !q.trim()) { this.state.txDraft.instResults = []; this.state.txDraft.instSearching = false; return; }
       this.state.txDraft.instSearching = true;
       try {
         const r = await this.market.search(q, { limit: 10 });
+        if (seq !== this._txInstSeq) return r.items || [];
         this.state.txDraft.instResults = r.items || [];
-      } finally { this.state.txDraft.instSearching = false; }
+        return r.items || [];
+      } finally {
+        if (seq === this._txInstSeq) this.state.txDraft.instSearching = false;
+      }
     },
 
     setTxDraft(patch) {
@@ -989,59 +1128,108 @@ export function createAppRuntime(deps = {}) {
       const d = this.state.txDraft;
       if ('confirmedMode' in p && p.confirmedMode !== d.confirmedMode) {
         if (p.confirmedMode === 'pending') {
-          // 切回在途模式时清除自动带入的旧净值与推算份额，杜绝用历史净值误确认
-          if (d._navAutoFilled) d.nav = '';
+          // 切回在途模式时清除旧净值与推算份额，杜绝用历史净值误确认
+          d.nav = '';
+          d._navAutoFilled = false;
           d.shares = '';
           d._sharesManual = false;
         }
       }
+      if ('side' in p && p.side !== d.side) d._sharesManual = false;
       if ('amount' in p) d._sharesManual = false;
-      if ('shares' in p && p.shares !== '' && p.shares !== undefined) d._sharesManual = true;
+      if ('shares' in p) {
+        d._sharesManual = p.shares !== '' && p.shares !== undefined && p.shares !== null;
+      }
       if ('nav' in p) d._navAutoFilled = false;
       Object.assign(d, p);
-      if (d.confirmedMode === 'confirmed' && !d._sharesManual && ('amount' in p || 'nav' in p || 'fee' in p)) {
+      if (d.instrument_unit_kind === 'income') {
+        d.shares = '';
+        d.nav = '';
+        d.fee = '0';
+        d.confirmedMode = 'confirmed';
+        if (d.side === 'DIVIDEND') d.side = 'BUY';
+        this._recalcTxPreview();
+        return;
+      }
+      if (d.confirmedMode === 'confirmed' && !d._sharesManual && ('amount' in p || 'nav' in p || 'fee' in p || 'side' in p || 'confirmedMode' in p)) {
         this._recalcAutoShares();
-      } else if ('shares' in p && !('amount' in p)) {
+      } else if (d.confirmedMode === 'confirmed' && d._sharesManual && ('shares' in p || 'nav' in p || 'fee' in p || 'side' in p) && !('amount' in p)) {
         const sh = parseFloat(String(d.shares).replace(/,/g, ''));
         const nav = parseFloat(String(d.nav).replace(/,/g, ''));
-        if (sh > 0 && nav > 0) d.amount = String(Number((sh * nav + Number(d.fee || 0)).toFixed(2)));
+        if (sh > 0 && nav > 0) {
+          const fee = Number(d.fee || 0) || 0;
+          d.amount = String(d.side === 'SELL' ? Number((sh * nav).toFixed(2)) : Number((sh * nav + fee).toFixed(2)));
+        } else if (!d._sharesManual && !('amount' in p)) {
+          d.amount = '';
+        }
       }
       this._recalcTxPreview();
     },
 
-    // 份额自动折算严格对齐核心 resolveConfirmedFields 公式：(金额 - 手续费) / 净值，内部按 2 位小数净申购份额再保留 4 位
+    // 份额自动折算严格复用核心 resolveConfirmedFields（BUY 扣手续费、SELL 金额为赎回总额）
     _recalcAutoShares() {
       const d = this.state.txDraft;
+      if (d.instrument_unit_kind === 'income') { d.shares = ''; return; }
       const amt = parseFloat(String(d.amount).replace(/,/g, ''));
       const nav = parseFloat(String(d.nav).replace(/,/g, ''));
       const fee = Number(d.fee || 0) || 0;
       if (d.confirmedMode === 'confirmed' && amt > 0 && nav > 0) {
-        const shCore = Math.round(Math.max(0, amt - fee) / nav * 100) / 100;
-        d.shares = String(Number(shCore.toFixed(4)));
+        try {
+          const rf = resolveConfirmedFields(d.side, amt, null, nav, fee);
+          d.shares = String(rf.shares);
+        } catch (e) { /* 输入未完整时保持当前值 */ }
+      } else if (!d._sharesManual && !(amt > 0)) {
+        d.shares = '';
       }
     },
 
     _recalcTxPreview() {
       const d = this.state.txDraft;
       const amt = Number(d.amount || 0), sh = Number(d.shares || 0), nav = Number(d.nav || 0), fee = Number(d.fee || 0);
+      if (d.instrument_unit_kind === 'income') {
+        if (!(amt > 0)) { d.previewText = ''; return; }
+        d.previewText = d.side === 'SELL'
+          ? `现金管理类按本金与每日万份收益计息：本次按金额 ¥${moneyFmt(amt)} 取出（不超过可用余额），直接确认入账，无需单位净值。`
+          : `现金管理类按本金与每日万份收益计息：本次按金额 ¥${moneyFmt(amt)} 入账，直接确认，无需单位净值。`;
+        return;
+      }
       if (!amt && !sh) { d.previewText = ''; return; }
       if (d.confirmedMode === 'pending') {
-        d.previewText = `预计扣款/赎回参考金额约 ¥${moneyFmt(amt || sh * nav)}，申购按确认日净值自动折算份额（预计确认日随产品规则顺延）。`;
+        d.previewText = `预计扣款/赎回参考金额约 ¥${moneyFmt(amt || sh * nav)}，按确认日净值自动折算份额（预计确认日随产品规则顺延）。`;
+      } else if (nav > 0) {
+        try {
+          const grossAmt = d._sharesManual && sh > 0
+            ? Number((d.side === 'SELL' ? sh * nav : sh * nav + fee).toFixed(2))
+            : (amt > 0 ? amt : Number((sh * nav).toFixed(2)));
+          const rf = resolveConfirmedFields(d.side, grossAmt, d._sharesManual && sh > 0 ? sh : null, nav, fee);
+          const shText = String(Number(Number(rf.shares).toFixed(4)));
+          if (d.side === 'SELL') {
+            d.previewText = `预计赎回份额 ${shText} 份，预计到账 ¥${moneyFmt(rf.net_amount)}（赎回金额 ¥${moneyFmt(grossAmt)}，已扣手续费 ¥${moneyFmt(fee)}）。`;
+          } else {
+            d.previewText = `预计确认份额 ${shText} 份，确认金额 ¥${moneyFmt(grossAmt)}，手续费 ¥${moneyFmt(fee)}。`;
+          }
+        } catch (e) {
+          d.previewText = '';
+        }
       } else {
-        const effShares = sh || (nav > 0 ? Math.max(0, amt - fee) / nav : 0);
-        const effAmt = amt || sh * nav;
-        d.previewText = `预计确认金额 ¥${moneyFmt(effAmt)}，份额约 ${effShares.toFixed(2)} 份，手续费 ¥${moneyFmt(fee)}。`;
+        d.previewText = '';
       }
     },
 
     async submitTx() {
-      const d = this.state.txDraft;
+      if (this.state.modal.busy) return false;
+      const d = Object.assign({}, this.state.txDraft);
       this.state.modal.error = '';
       if (!d.instrument_id || d.instrument_id.indexOf(':') < 0) { this.state.modal.error = '请先搜索并选择要记账的产品'; return false; }
-      const amountNum = d.amount !== '' ? Number(d.amount) : null;
-      const navNum = d.nav !== '' ? Number(d.nav) : null;
-      const sharesNum = d.shares !== '' ? Number(d.shares) : null;
-      if (d.side === 'DIVIDEND') {
+      const isIncomeDraft = d.instrument_unit_kind === 'income';
+      const amountNum = d.amount !== '' && d.amount !== null ? Number(d.amount) : null;
+      const navNum = d.nav !== '' && d.nav !== null ? Number(d.nav) : null;
+      const sharesNum = d.shares !== '' && d.shares !== null ? Number(d.shares) : null;
+      const feeNum = Number(d.fee || 0) || 0;
+      if (isIncomeDraft) {
+        if (d.side === 'DIVIDEND') { this.state.modal.error = '现金管理类请用买入/取出方向按金额记账'; return false; }
+        if (!(amountNum > 0)) { this.state.modal.error = '请填写入账或取出金额'; return false; }
+      } else if (d.side === 'DIVIDEND') {
         if (!(amountNum > 0)) { this.state.modal.error = '请填写现金分红金额'; return false; }
       } else if (d.confirmedMode === 'pending') {
         if (!(amountNum > 0) && !(sharesNum > 0)) { this.state.modal.error = '请填写申购/赎回金额'; return false; }
@@ -1056,19 +1244,46 @@ export function createAppRuntime(deps = {}) {
         if (!(this._lastInstrumentsForCore || []).some((x) => x.provider_key === d.instrument_id) && this.market.getInstrumentBundle) {
           try {
             const b = await this.market.getInstrumentBundle(d.instrument_id);
-            if (b) this._lastInstrumentsForCore = [...(this._lastInstrumentsForCore || []), Object.assign({ unit_kind: d.instrument_unit_kind || 'nav', asset_type: d.asset_type || 'bank_wealth', name: d.instrument_title || d.instrument_id }, b)];
+            if (b) {
+              const merged = Object.assign({ asset_type: d.asset_type || 'bank_wealth', name: d.instrument_title || d.instrument_id }, b);
+              merged.unit_kind = isIncomeDraft ? 'income' : (b.unit_kind || d.instrument_unit_kind || 'nav');
+              this._lastInstrumentsForCore = [...(this._lastInstrumentsForCore || []), merged];
+            }
           } catch (e) {}
         }
-        const isPending = d.confirmedMode === 'pending' && d.side !== 'DIVIDEND';
+        if (isIncomeDraft && !(this._lastInstrumentsForCore || []).some((x) => x.provider_key === d.instrument_id)) {
+          this._lastInstrumentsForCore = [...(this._lastInstrumentsForCore || []), { provider_key: d.instrument_id, unit_kind: 'income', asset_type: d.asset_type || 'bank_wealth', name: d.instrument_title || d.instrument_id }];
+        }
+        const instForTx = (this._lastInstrumentsForCore || []).find((x) => x.provider_key === d.instrument_id);
+        const isIncomeFinal = isIncomeDraft || !!(instForTx && instForTx.unit_kind === 'income');
+        if (isIncomeFinal && d.side === 'DIVIDEND') {
+          this.state.modal.busy = false;
+          this.state.modal.error = '现金管理类请用买入/取出方向按金额记账';
+          return false;
+        }
+        const isPending = !isIncomeFinal && d.confirmedMode === 'pending' && d.side !== 'DIVIDEND';
         const useShares = !isPending && !d._sharesManual ? null : sharesNum; // 自动推算份额交由核心按手续费重算，手填份额优先
+        const effAmount = !isPending && d._sharesManual && useShares > 0 && navNum > 0
+          ? Number((d.side === 'SELL' ? useShares * navNum : useShares * navNum + feeNum).toFixed(2))
+          : (!isPending && amountNum === null && useShares > 0 && navNum > 0
+            ? Number((d.side === 'SELL' ? useShares * navNum : useShares * navNum + feeNum).toFixed(2))
+            : amountNum);
         await this._mutateLedger((draft) => {
-          const payload = {
+          const payload = isIncomeFinal ? {
             instrument_id: d.instrument_id, side: d.side, order_date: d.order_date,
+            unit_kind: 'income', asset_type: d.asset_type || 'bank_wealth',
+            confirm_date: d.order_date || todayLocalIso(),
+            amount: amountNum, shares: null, nav: null, fee: 0,
+            channel_org: d.channel_org || '默认平台', note: d.note || '',
+            status: 'confirmed',
+          } : {
+            instrument_id: d.instrument_id, side: d.side, order_date: d.order_date,
+            unit_kind: d.instrument_unit_kind || 'nav', asset_type: d.asset_type || 'bank_wealth',
             confirm_date: isPending ? undefined : (d.order_date || todayLocalIso()),
-            amount: amountNum,
+            amount: effAmount,
             shares: isPending ? (d.side === 'SELL' ? sharesNum : null) : useShares,
             nav: isPending ? null : navNum,
-            fee: Number(d.fee || 0),
+            fee: feeNum,
             channel_org: d.channel_org || '默认平台', note: d.note || '',
             status: isPending ? 'pending' : 'confirmed',
           };
@@ -1080,7 +1295,7 @@ export function createAppRuntime(deps = {}) {
         try { localStorage.setItem('navpulse_last_channel', d.channel_org || ''); } catch (e) {}
         this.state.modal.busy = false;
         this.closeModal(true);
-        this.toast('ok', d.confirmedMode === 'confirmed' || d.side === 'DIVIDEND' ? '已确认入账并更新持仓' : '已记入待确认（净值披露后自动折算份额）');
+        this.toast('ok', !isPending ? '已确认入账并更新持仓' : '已记入待确认（净值披露后自动折算份额）');
         await this.loadAll({ silent: true });
         return true;
       } catch (e) {
@@ -1091,38 +1306,83 @@ export function createAppRuntime(deps = {}) {
     },
 
     openConfirmModal(tx) {
+      const pk = tx.instrument_id || tx.ref || tx.provider_key || '';
+      const known = (this.state.watchlistItems || []).find((w) => w.provider_key === pk)
+        || (this.state.positions || []).find((p) => (p.ref || p.instrument_id) === pk);
+      const knownExtra = (this.state.instruments_extra || []).find((w) => w.provider_key === pk);
+      const unitKind = tx.unit_kind || (known && known.unit_kind) || (knownExtra && knownExtra.unit_kind) || 'nav';
+      const hasShares = tx.shares !== '' && tx.shares !== null && tx.shares !== undefined && Number(tx.shares) > 0;
       this.state.confirmDraft = {
         tx_id: tx.uid || tx.id, confirm_date: tx.expected_confirm_date || todayLocalIso(),
         nav: tx.nav || '', shares: tx.shares || '', amount: tx.amount || '', fee: tx.fee || 0,
-        _sharesManual: !!tx.shares,
-        _title: tx.instrument_name || '', _side: tx.side,
+        _sharesManual: hasShares,
+        _lastManual: hasShares ? 'shares' : 'amount',
+        _unitKind: unitKind,
+        _instrumentId: pk,
+        _title: tx.instrument_name || '', _side: tx.side || 'BUY',
       };
       this.openModal('confirmTx', { tx });
+      this._recomputeConfirmDraft();
     },
 
     setConfirmDraft(patch) {
-      Object.assign(this.state.confirmDraft, patch || {});
+      const p = patch || {};
       const c = this.state.confirmDraft;
+      if ('amount' in p) { c._lastManual = 'amount'; c._sharesManual = false; }
+      if ('shares' in p) {
+        if (p.shares !== '' && p.shares !== undefined && p.shares !== null) { c._lastManual = 'shares'; c._sharesManual = true; }
+        else { c._lastManual = 'amount'; c._sharesManual = false; }
+      }
+      Object.assign(c, p);
+      this._recomputeConfirmDraft();
+    },
+
+    _recomputeConfirmDraft() {
+      const c = this.state.confirmDraft;
+      if (c._unitKind === 'income') return;
       const nav = Number(c.nav || 0), fee = Number(c.fee || 0) || 0;
-      if ('amount' in (patch || {})) c._sharesManual = false;
-      if ('shares' in (patch || {}) && patch.shares !== '' && patch.shares !== undefined) c._sharesManual = true;
-      if ('amount' in (patch || {}) && nav > 0 && !c._sharesManual) c.shares = String(Math.round(Math.max(0, Number(c.amount || 0) - fee) / nav * 100) / 100);
-      if ('shares' in (patch || {}) && nav > 0 && c._sharesManual) c.amount = String(Number((Number(c.shares || 0) * nav + fee).toFixed(2)));
+      if (!(nav > 0)) return;
+      const amt = Number(c.amount || 0), sh = Number(c.shares || 0);
+      try {
+        if (c._lastManual === 'shares' && sh > 0) {
+          c.amount = String(c._side === 'SELL' ? Number((sh * nav).toFixed(2)) : Number((sh * nav + fee).toFixed(2)));
+        } else if (amt > 0) {
+          const rf = resolveConfirmedFields(c._side || 'BUY', amt, null, nav, fee);
+          c.shares = String(rf.shares);
+        }
+      } catch (e) { /* 输入中途不完整时不覆盖 */ }
     },
 
     async submitConfirm() {
-      const c = this.state.confirmDraft;
-      if (!(Number(c.nav) > 0)) { this.state.modal.error = '请填写确认净值'; return false; }
+      if (this.state.modal.busy) return false;
+      const c = Object.assign({}, this.state.confirmDraft);
+      const isIncome = c._unitKind === 'income';
+      if (!isIncome && !(Number(c.nav) > 0)) { this.state.modal.error = '请填写确认净值'; return false; }
+      if (isIncome && !(Number(c.amount) > 0)) { this.state.modal.error = '请填写确认金额'; return false; }
       this.state.modal.busy = true;
       try {
+        let instruments = Array.isArray(this._lastInstrumentsForCore) ? this._lastInstrumentsForCore.slice() : null;
+        if (!instruments || !instruments.length) {
+          try { instruments = await this.market.buildInstrumentsForLedger(await this.storage.getState()); } catch (e) { instruments = []; }
+        }
+        if (isIncome && !instruments.some((x) => x && String(x.provider_key || x.id) === String(c._instrumentId))) {
+          instruments = [...instruments, { provider_key: c._instrumentId, unit_kind: 'income', asset_type: 'bank_wealth' }];
+        }
+        const computedShares = !isIncome && Number(c.shares) > 0 ? Number(c.shares) : null;
         await this._mutateLedger((draft) => {
-          const r = this.core.confirmTxInState(draft, c.tx_id, { confirm_date: c.confirm_date, nav: Number(c.nav), shares: c._sharesManual ? (Number(c.shares) || null) : null, amount: Number(c.amount) || null, fee: Number(c.fee || 0) });
+          const r = this.core.confirmTxInState(draft, c.tx_id, {
+            confirm_date: c.confirm_date,
+            nav: isIncome ? null : Number(c.nav),
+            shares: !isIncome ? computedShares : null,
+            amount: Number(c.amount) || null,
+            fee: isIncome ? 0 : Number(c.fee || 0),
+          }, { instruments });
           this._replaceDraft(draft, r.state || r);
           return r.tx || r;
         });
         this.state.modal.busy = false;
         this.closeModal(true);
-        this.toast('ok', '在途单已按确认净值入账');
+        this.toast('ok', isIncome ? '在途单已按确认金额入账' : '在途单已按确认净值入账');
         return true;
       } catch (e) {
         this.state.modal.busy = false;
@@ -1182,22 +1442,30 @@ export function createAppRuntime(deps = {}) {
 
     openManualNavModal(instrumentOrKey) {
       const pk = typeof instrumentOrKey === 'string' ? instrumentOrKey : (instrumentOrKey && (instrumentOrKey.provider_key || instrumentOrKey.ref || instrumentOrKey.instrument_id)) || '';
-      const inst = this.state.watchlistItems.find((w) => w.provider_key === pk);
-      this.state.manualNavDraft = { provider_key: pk, date: todayLocalIso(), unit_nav: '', wanshou: '', yield7d_pct: '', _unitKind: (inst && inst.unit_kind) || 'nav', _name: (inst && inst.name) || pk };
+      const inst = this.state.watchlistItems.find((w) => w.provider_key === pk)
+        || (this.state.detail.instrument && (this.state.detail.instrument.provider_key === pk || this.state.detail.key === pk) ? this.state.detail.instrument : null)
+        || (typeof instrumentOrKey === 'object' && instrumentOrKey ? instrumentOrKey : null);
+      this.state.manualNavDraft = { provider_key: pk, date: todayLocalIso(), unit_nav: '', wanshou: '', yield7d_pct: '', _unitKind: (inst && inst.unit_kind) || 'nav', _name: (inst && (inst.name || inst.title)) || pk };
       this.openModal('manualNav', { provider_key: pk });
     },
 
     async submitManualNav() {
       const d = this.state.manualNavDraft;
+      this.state.modal.error = '';
       if (!d.provider_key || !d.date) { this.state.modal.error = '请填写产品与日期'; return false; }
+      const wRaw = d.wanshou === null || d.wanshou === undefined ? '' : String(d.wanshou).trim();
+      const useIncome = d._unitKind === 'income' || wRaw !== '';
+      this.state.modal.busy = true;
       try {
         await this._mutateLedger((draft) => {
-          if (d._unitKind === 'income' || d.wanshou !== '') {
+          if (useIncome) {
+            // 空或空白字符串绝不隐式转 0 写入；合法的 '0' / 0 允许保存
+            if (wRaw === '' || !Number.isFinite(Number(wRaw))) throw new Error('请填写万份收益数值（留空不会按 0 保存）');
             draft.custom_incomes = draft.custom_incomes || {};
             draft.custom_incomes[d.provider_key] = draft.custom_incomes[d.provider_key] || {};
-            draft.custom_incomes[d.provider_key][d.date] = { wanshou: Number(d.wanshou || 0), yield7d_pct: d.yield7d_pct !== '' ? Number(d.yield7d_pct) : null };
+            draft.custom_incomes[d.provider_key][d.date] = { wanshou: Number(wRaw), yield7d_pct: d.yield7d_pct !== '' && d.yield7d_pct !== null && d.yield7d_pct !== undefined ? Number(d.yield7d_pct) : null };
           } else {
-            if (!(Number(d.unit_nav) > 0)) throw new Error('请填写有效单位净值');
+            if (d.unit_nav === '' || d.unit_nav === null || d.unit_nav === undefined || String(d.unit_nav).trim() === '' || !(Number(d.unit_nav) > 0)) throw new Error('请填写有效单位净值');
             draft.custom_navs = draft.custom_navs || {};
             draft.custom_navs[d.provider_key] = draft.custom_navs[d.provider_key] || {};
             draft.custom_navs[d.provider_key][d.date] = Number(d.unit_nav);
@@ -1206,7 +1474,11 @@ export function createAppRuntime(deps = {}) {
         this.closeModal(true);
         this.toast('ok', '补录净值已保存（手动净值与公开分片合并，日期对齐最新收益）');
         return true;
-      } catch (e) { this.state.modal.error = e.message || String(e); return false; }
+      } catch (e) {
+        this.state.modal.busy = false;
+        this.state.modal.error = (e && e.message) || String(e);
+        return false;
+      }
     },
 
     async addQuotaCheckin({ provider_key, channel, status, quota_amount, note }) {
@@ -1400,7 +1672,8 @@ export function createAppRuntime(deps = {}) {
       });
       const head = rows[0].map((h) => h.toLowerCase());
       const pick = (r, names) => { for (const n of names) { const i = head.indexOf(n); if (i >= 0 && r[i] !== undefined && r[i] !== '') return r[i]; } return ''; };
-      let okCount = 0, errCount = 0;
+      let okCount = 0, skipCount = 0, errCount = 0;
+      const addedKeys = [];
       this._lastInstrumentsForCore = await this.market.buildInstrumentsForLedger(await this.storage.getState());
       for (const r of rows.slice(1)) {
         try {
@@ -1416,28 +1689,40 @@ export function createAppRuntime(deps = {}) {
           const fee = Number(pick(r, ['fee', '手续费']) || 0) || 0;
           const extRef = pick(r, ['external_ref', '流水号', 'ref']) || '';
           if (!code) throw new Error('缺少代码');
+          if (extRef) {
+            const curTx = (await this.storage.getState()).transactions || [];
+            if (curTx.some((t) => t.external_ref && t.external_ref === extRef)) { skipCount++; continue; }
+          }
           // 搜索定位 canonical provider_key
           const found = await this.market.search(code, { limit: 5 });
           // 仅接受精确代码匹配，绝不拿模糊首条候选猜产品身份
           const cand = (found.items || []).find((x) => String(x.code_label || '').toLowerCase() === code.toLowerCase() || String(x.provider_key || '').toLowerCase() === code.toLowerCase() || String(x.share_code || '').toLowerCase() === code.toLowerCase());
           if (!cand) throw new Error('未精确匹配到代码 ' + code + '，请核对代码或在界面手动添加');
           const pk = cand.provider_key;
+          let applied = false;
           await this._mutateLedger((draft) => {
+            // 幂等去重：同一批次内或账本已存在 external_ref 时跳过且不计入成功
+            if (extRef && (draft.transactions || []).some((t) => t.external_ref && t.external_ref === extRef)) return;
+            const prevKeys = new Set((draft.transactions || []).map((t) => t.uid || String(t.id)));
             if (!pk.startsWith('fund:') && !(draft.instruments_extra || []).some((x) => x.provider_key === pk)) {
               draft.instruments_extra = draft.instruments_extra || [];
               draft.instruments_extra.push({ provider_key: pk, name: name || (cand && cand.title) || code, share_code: code, asset_type: 'bank_wealth', unit_kind: (cand && cand.unit_kind) || 'nav', provider: pk.split(':')[0], channel_org: channelOrg || '', currency: 'CNY' });
             }
-            // 幂等去重：external_ref 相同则跳过
-            if (extRef && (draft.transactions || []).some((t) => t.external_ref && t.external_ref === extRef)) return;
             const payload = { instrument_id: pk, side, order_date: date.slice(0, 10), confirm_date: cd.slice(0, 10), amount, shares, nav, fee, channel_org: channelOrg || '', status: (shares || (amount && nav)) ? 'confirmed' : 'pending', external_ref: extRef, note: 'CSV 导入' };
             const res = this.core.applyTxToState({ ...draft }, payload, { instruments: this._lastInstrumentsForCore || [] });
-            if (res && res.state) this._replaceDraft(draft, res.state);
+            if (res && res.state) {
+              this._replaceDraft(draft, res.state);
+              applied = true;
+              for (const t of (draft.transactions || [])) {
+                const k = t.uid || String(t.id);
+                if (!prevKeys.has(k)) addedKeys.push(k);
+              }
+            }
           });
-          okCount++;
+          if (applied) okCount++; else skipCount++;
         } catch (e) { errCount++; }
       }
-      const afterTx = (await this.storage.getState()).transactions || [];
-      const addedKeys = afterTx.filter((t) => !beforeIds.has(t.uid || String(t.id))).map((t) => t.uid || String(t.id));
+      await this.loadAll({ silent: true });
       const opts = { actionLabel: addedKeys.length ? '撤销本次导入' : '', life: addedKeys.length ? 10000 : 4000 };
       if (addedKeys.length) {
         opts.onAction = async () => {
@@ -1446,8 +1731,8 @@ export function createAppRuntime(deps = {}) {
           await this.loadAll({ silent: true });
         };
       }
-      this.toast(okCount ? 'ok' : 'info', `CSV 导入完成：成功 ${okCount} 笔，跳过/失败 ${errCount} 笔`, opts);
-      return { imported: okCount, errors: errCount };
+      this.toast(okCount ? 'ok' : 'info', `CSV 导入完成：成功 ${okCount} 笔，跳过 ${skipCount} 笔，失败 ${errCount} 笔`, opts);
+      return { imported: okCount, skipped: skipCount, errors: errCount };
     },
 
     // ---------------- 备份口令、#np_pack 导入、恢复与撤销（无刷新！） ----------------
@@ -1474,6 +1759,7 @@ export function createAppRuntime(deps = {}) {
 
     async exportTokenNow() {
       this.state.tokenBox.busy = true;
+      this.state.modal.busy = true;
       try {
         const payload = await this._buildBackupPayload();
         const r = await encodeLedgerToken(payload, this.state.tokenBox.password);
@@ -1483,7 +1769,10 @@ export function createAppRuntime(deps = {}) {
         this.toast('ok', this.state.tokenBox.message);
         return r.token;
       } catch (e) { this.toast('error', '生成口令失败：' + (e.message || e)); return ''; }
-      finally { this.state.tokenBox.busy = false; }
+      finally {
+        this.state.tokenBox.busy = false;
+        if (this.state.modal.type === 'token') this.state.modal.busy = false;
+      }
     },
 
     async copyText(text) {
@@ -1503,11 +1792,29 @@ export function createAppRuntime(deps = {}) {
       return false;
     },
 
+    invalidateTokenPreview() {
+      const tb = this.state.tokenBox;
+      if (!tb) return;
+      tb.preview = null;
+      tb._decodedPayload = null;
+      tb._decodedInput = null;
+      tb._decodedPw = null;
+      if (tb.message) tb.message = '';
+    },
+
     async previewTokenNow() {
+      const seq = (this._tokenPreviewSeq || 0) + 1;
+      this._tokenPreviewSeq = seq;
       this.state.tokenBox.busy = true;
+      this.state.modal.busy = true;
+      const inputSnapshot = this.state.tokenBox.input, pwSnapshot = this.state.tokenBox.password;
       try {
-        const inputSnapshot = this.state.tokenBox.input, pwSnapshot = this.state.tokenBox.password;
         const r = await decodeLedgerToken(inputSnapshot, pwSnapshot);
+        if (seq !== this._tokenPreviewSeq) return;
+        if (this.state.tokenBox.input !== inputSnapshot || this.state.tokenBox.password !== pwSnapshot) {
+          this.invalidateTokenPreview();
+          return;
+        }
         this._assertValidBackupPayload(r.payload);
         this.state.tokenBox.preview = r.summary;
         this.state.tokenBox._decodedPayload = r.payload;
@@ -1515,28 +1822,35 @@ export function createAppRuntime(deps = {}) {
         this.state.tokenBox._decodedPw = pwSnapshot;
         this.state.tokenBox.message = '解析成功，请核对流水笔数无误后再确认恢复';
       } catch (e) {
-        this.state.tokenBox.preview = null;
-        this.state.tokenBox._decodedPayload = null;
-        this.state.tokenBox._decodedInput = null;
-        this.state.tokenBox.message = '';
+        if (seq !== this._tokenPreviewSeq) return;
+        this.invalidateTokenPreview();
         this.toast('error', e.message || String(e));
-      } finally { this.state.tokenBox.busy = false; }
+      } finally {
+        if (seq === this._tokenPreviewSeq) {
+          this.state.tokenBox.busy = false;
+          if (this.state.modal.type === 'token') this.state.modal.busy = false;
+        }
+      }
     },
 
     async applyTokenNow() {
-      // 输入框或密码在预览后被改动时，绝不拿旧预览载荷恢复，强制按当前输入重新解析
-      if (!this.state.tokenBox._decodedPayload || this.state.tokenBox._decodedInput !== this.state.tokenBox.input || this.state.tokenBox._decodedPw !== this.state.tokenBox.password) {
-        await this.previewTokenNow();
-        if (!this.state.tokenBox._decodedPayload) return false;
+      // 预览后修改口令或密码必须拒绝恢复，绝不自动重新解析后直接覆盖账本
+      const tb = this.state.tokenBox;
+      if (tb.busy || this.state.modal.busy) return false;
+      const payloadSnap = tb._decodedPayload;
+      if (!payloadSnap || tb._decodedInput !== tb.input || tb._decodedPw !== tb.password) {
+        this.toast('error', '口令或密码已在预览后修改，请先重新点击「解析预览」核对后再恢复');
+        return false;
       }
-      this._assertValidBackupPayload(this.state.tokenBox._decodedPayload);
-      const prevPayload = await this._buildBackupPayload();
-      this.state.tokenBox.busy = true;
+      this._assertValidBackupPayload(payloadSnap);
+      tb.busy = true;
+      this.state.modal.busy = true;
       try {
-        await this._replaceAllState(this.state.tokenBox._decodedPayload);
+        const prevPayload = await this._buildBackupPayload();
+        await this._replaceAllState(payloadSnap);
         await this.loadAll({ silent: true });
         const revAfter = Number((await this.storage.getState())._rev || 0);
-        this.state.tokenBox.input = ''; this.state.tokenBox.preview = null; this.state.tokenBox._decodedPayload = null; this.state.tokenBox._decodedInput = null;
+        tb.input = ''; tb.preview = null; tb._decodedPayload = null; tb._decodedInput = null; tb._decodedPw = null;
         this.closeModal(true);
         this.toast('ok', `已恢复账本（共 ${(await this.storage.getState()).transactions?.length || 0} 笔流水）`, {
           actionLabel: '撤销恢复', life: 10000,
@@ -1555,7 +1869,10 @@ export function createAppRuntime(deps = {}) {
         });
         return true;
       } catch (e) { this.toast('error', '恢复失败：' + (e.message || e)); return false; }
-      finally { this.state.tokenBox.busy = false; }
+      finally {
+        this.state.tokenBox.busy = false;
+        if (this.state.modal.type === 'token') this.state.modal.busy = false;
+      }
     },
 
     async importBackupObject(payload) {

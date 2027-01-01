@@ -4,6 +4,7 @@ import { useApp } from '../runtime/useApp.js';
 import AppIcon from '../components/AppIcon.vue';
 import SyncPanel from '../components/SyncPanel.vue';
 import InstallGuide from '../components/InstallGuide.vue';
+import SegmentedControl from '../components/SegmentedControl.vue';
 import { metricLabel, operatorLabel, fmtTime } from '../components/utils.js';
 
 const app = useApp();
@@ -14,6 +15,12 @@ const pushNeedsStandalone = computed(() => isIOS && !s.value.push.standalone);
 
 const calcOpen = ref(false);
 const calcTab = ref(1);
+const calcTabs = [
+  { value: 1, label: '① 净值年化' },
+  { value: 2, label: '② 金额×万份' },
+  { value: 3, label: '③ 万份↔年化' },
+  { value: 4, label: '④ 定期/逆回购' },
+];
 
 // 1. NAV annualized
 const c1s = ref('1.0000'), c1e = ref('1.0245'), c1d = ref('30');
@@ -131,7 +138,7 @@ function ruleScope(r) {
           <button type="button" class="btn" :class="s.push.subscribed ? 'btn-ghost' : 'btn-primary'" :disabled="s.push.busy || (pushNeedsStandalone && !s.push.subscribed)" @click="pushToggle">
             {{ s.push.busy ? '处理中…' : s.push.subscribed ? '关闭推送' : '开启推送' }}
           </button>
-          <button v-if="s.push.supported" type="button" class="btn btn-soft" @click="app.sendTestPush()">发一条测试推送</button>
+          <button v-if="s.push.subscribed || (s.push.supported && s.push.standalone)" type="button" class="btn btn-soft" @click="app.sendTestPush()">发一条测试推送</button>
         </div>
       </div>
     </section>
@@ -148,8 +155,8 @@ function ruleScope(r) {
 
       <div class="sub-title-row">我的规则（{{ s.rules.length }}）</div>
       <div v-if="!s.rules.length" class="empty-mini">还没有提醒规则。可以建一条「7日年化低于 2% 提醒我」，或「净值超过 3 天未更新提醒我」。</div>
-      <div v-else class="rules-list">
-        <div v-for="r in s.rules" :key="r.id" class="rule-row">
+      <transition-group v-else name="list-fade" tag="div" class="rules-list">
+        <div v-for="r in s.rules" :key="r.id || r.uid" class="rule-row">
           <div style="min-width:0; flex:1">
             <div class="strong small">{{ r.name || '未命名规则' }}</div>
             <div class="muted xs" style="margin-top:3px">{{ metricLabel(r.metric) }} · {{ operatorLabel(r.operator) }} · 阈值 {{ r.threshold }} · {{ ruleScope(r) }} · 冷却 {{ r.cooldown_minutes }} 分钟</div>
@@ -160,7 +167,7 @@ function ruleScope(r) {
             <button type="button" class="btn btn-xs btn-ghost danger-text" @click="app.deleteRule(r.id)">删除</button>
           </div>
         </div>
-      </div>
+      </transition-group>
 
       <div class="divider" />
       <div class="row-between sub-title-row" style="flex-wrap:wrap; gap:8px">
@@ -171,15 +178,15 @@ function ruleScope(r) {
         </div>
       </div>
       <div v-if="!s.alerts.length" class="empty-mini">暂无提醒消息。一切正常时不会打扰你。</div>
-      <div v-else class="alerts-list">
-        <div v-for="a in s.alerts.slice(0, 20)" :key="a.id || a.triggered_at" class="alert-item" :class="{ unread: !a.ack }">
+      <transition-group v-else name="list-fade" tag="div" class="alerts-list">
+        <div v-for="a in s.alerts.slice(0, 20)" :key="a.id || a.uid || a.triggered_at" class="alert-item" :class="{ unread: !a.ack }">
           <div class="alert-head">
             <span class="strong small">{{ a.title || '提醒' }}</span>
             <span class="muted xs">{{ fmtTime(a.triggered_at) }}</span>
           </div>
           <div class="small muted" style="margin-top:3px">{{ a.message }}</div>
         </div>
-      </div>
+      </transition-group>
     </section>
 
     <!-- Calculator -->
@@ -192,54 +199,57 @@ function ruleScope(r) {
         <AppIcon name="chevronDown" :size="18" :style="{ transform: calcOpen ? 'rotate(180deg)' : 'none', transition: 'transform 170ms' }" />
       </button>
 
-      <div v-if="calcOpen" style="margin-top:16px">
-        <div class="seg seg-full calc-seg">
-          <button type="button" :class="{ active: calcTab === 1 }" @click="calcTab = 1">① 净值年化</button>
-          <button type="button" :class="{ active: calcTab === 2 }" @click="calcTab = 2">② 金额×万份</button>
-          <button type="button" :class="{ active: calcTab === 3 }" @click="calcTab = 3">③ 万份↔年化</button>
-          <button type="button" :class="{ active: calcTab === 4 }" @click="calcTab = 4">④ 定期/逆回购</button>
-        </div>
+      <div class="collapse-grid" :class="{ 'is-open': calcOpen }">
+        <div class="collapse-grid-inner">
+          <div style="padding-top:16px">
+            <div class="calc-seg-wrap">
+              <SegmentedControl :model-value="calcTab" :options="calcTabs" full aria-label="速算类型" @update:model-value="calcTab = Number($event)" />
+            </div>
 
-        <div v-if="calcTab === 1" class="calc-panel">
-          <div class="form-grid-3">
-            <div class="field"><label>起始单位净值</label><input v-model="c1s" type="number" step="0.0001" class="input" /></div>
-            <div class="field"><label>期末单位净值</label><input v-model="c1e" type="number" step="0.0001" class="input" /></div>
-            <div class="field"><label>持有天数</label><input v-model="c1d" type="number" class="input" /></div>
-          </div>
-          <div v-if="calc1.err" class="inline-error">{{ calc1.err }}</div>
-          <div v-else class="calc-result"><strong class="calc-big">{{ calc1.val }}</strong><p class="muted small">{{ calc1.sub }}</p></div>
-          <p class="muted xs">公式：年化 = ((期末净值 ÷ 起始净值)^(365 ÷ 天数) − 1) × 100%，为复利年化口径。</p>
-        </div>
+            <transition name="fade" mode="out-in">
+              <div v-if="calcTab === 1" key="c1" class="calc-panel">
+                <div class="form-grid-3">
+                  <div class="field"><label>起始单位净值</label><input v-model="c1s" type="number" step="0.0001" class="input" /></div>
+                  <div class="field"><label>期末单位净值</label><input v-model="c1e" type="number" step="0.0001" class="input" /></div>
+                  <div class="field"><label>持有天数</label><input v-model="c1d" type="number" class="input" /></div>
+                </div>
+                <div v-if="calc1.err" class="inline-error">{{ calc1.err }}</div>
+                <div v-else class="calc-result"><strong class="calc-big">{{ calc1.val }}</strong><p class="muted small">{{ calc1.sub }}</p></div>
+                <p class="muted xs">公式：年化 = ((期末净值 ÷ 起始净值)^(365 ÷ 天数) − 1) × 100%，为复利年化口径。</p>
+              </div>
 
-        <div v-else-if="calcTab === 2" class="calc-panel">
-          <div class="form-grid-2">
-            <div class="field"><label>本金（元）</label><input v-model="c2p" type="number" class="input" /></div>
-            <div class="field"><label>每万份收益（元）</label><input v-model="c2w" type="number" step="0.0001" class="input" /></div>
-          </div>
-          <div v-if="calc2.err" class="inline-error">{{ calc2.err }}</div>
-          <div v-else class="calc-result"><strong class="calc-big">{{ calc2.val }}</strong><p class="muted small">{{ calc2.sub }}</p></div>
-        </div>
+              <div v-else-if="calcTab === 2" key="c2" class="calc-panel">
+                <div class="form-grid-2">
+                  <div class="field"><label>本金（元）</label><input v-model="c2p" type="number" class="input" /></div>
+                  <div class="field"><label>每万份收益（元）</label><input v-model="c2w" type="number" step="0.0001" class="input" /></div>
+                </div>
+                <div v-if="calc2.err" class="inline-error">{{ calc2.err }}</div>
+                <div v-else class="calc-result"><strong class="calc-big">{{ calc2.val }}</strong><p class="muted small">{{ calc2.sub }}</p></div>
+              </div>
 
-        <div v-else-if="calcTab === 3" class="calc-panel">
-          <div class="form-grid-2">
-            <div class="field"><label>每万份收益（元）</label><input v-model="c3w" type="number" step="0.0001" class="input" /></div>
-            <div class="field"><label>7 日年化（%）</label><input v-model="c3y" type="number" step="0.01" class="input" /></div>
-          </div>
-          <div class="calc-result">
-            <div v-for="(r, i) in calc3" :key="i" style="margin-bottom:8px"><div class="muted xs">{{ r.label }}</div><strong>{{ r.val }}</strong></div>
-            <p class="muted xs" style="margin-top:6px">单利假设每天收益不再产生收益；复利（万份收益每日结转）把每天收益并入本金继续计息，所以长期复利年化会略高。</p>
-          </div>
-        </div>
+              <div v-else-if="calcTab === 3" key="c3" class="calc-panel">
+                <div class="form-grid-2">
+                  <div class="field"><label>每万份收益（元）</label><input v-model="c3w" type="number" step="0.0001" class="input" /></div>
+                  <div class="field"><label>7 日年化（%）</label><input v-model="c3y" type="number" step="0.01" class="input" /></div>
+                </div>
+                <div class="calc-result">
+                  <div v-for="(r, i) in calc3" :key="i" style="margin-bottom:8px"><div class="muted xs">{{ r.label }}</div><strong>{{ r.val }}</strong></div>
+                  <p class="muted xs" style="margin-top:6px">单利假设每天收益不再产生收益；复利（万份收益每日结转）把每天收益并入本金继续计息，所以长期复利年化会略高。</p>
+                </div>
+              </div>
 
-        <div v-else class="calc-panel">
-          <div class="form-grid-3">
-            <div class="field"><label>本金（元）</label><input v-model="c4p" type="number" class="input" /></div>
-            <div class="field"><label>年化利率（%）</label><input v-model="c4r" type="number" step="0.01" class="input" /></div>
-            <div class="field"><label>计息天数</label><input v-model="c4d" type="number" class="input" /></div>
+              <div v-else key="c4" class="calc-panel">
+                <div class="form-grid-3">
+                  <div class="field"><label>本金（元）</label><input v-model="c4p" type="number" class="input" /></div>
+                  <div class="field"><label>年化利率（%）</label><input v-model="c4r" type="number" step="0.01" class="input" /></div>
+                  <div class="field"><label>计息天数</label><input v-model="c4d" type="number" class="input" /></div>
+                </div>
+                <div v-if="calc4.err" class="inline-error">{{ calc4.err }}</div>
+                <div v-else class="calc-result"><strong class="calc-big">{{ calc4.val }}</strong><p class="muted small">{{ calc4.sub }}</p></div>
+                <p class="muted xs">公式：利息 = 本金 × (年利率% ÷ 100) × (天数 ÷ 365)。</p>
+              </div>
+            </transition>
           </div>
-          <div v-if="calc4.err" class="inline-error">{{ calc4.err }}</div>
-          <div v-else class="calc-result"><strong class="calc-big">{{ calc4.val }}</strong><p class="muted small">{{ calc4.sub }}</p></div>
-          <p class="muted xs">公式：利息 = 本金 × (年利率% ÷ 100) × (天数 ÷ 365)。</p>
         </div>
       </div>
     </section>
@@ -263,8 +273,7 @@ function ruleScope(r) {
 </template>
 
 <style scoped>
-.calc-seg { flex-wrap: wrap; }
-.calc-seg button { font-size: 12px; padding: 7px 6px; }
+.calc-seg-wrap :deep(button) { font-size: 12px; padding: 7px 6px; }
 .calc-result { margin: 14px 0 10px; padding: 14px; border-radius: 12px; background: var(--surface-2); }
 .calc-big { font-size: 24px; color: var(--accent); font-variant-numeric: tabular-nums; }
 </style>

@@ -1,27 +1,54 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useApp } from '../runtime/useApp.js';
 import AppIcon from '../components/AppIcon.vue';
-import { fmtNum, tierInfo, openStatusInfo } from '../components/utils.js';
+import SegmentedControl from '../components/SegmentedControl.vue';
+import { fmtNum, tierInfo, openStatusInfo, trendClass } from '../components/utils.js';
+import { INTERVAL_OPTIONS, pickerItemMetrics } from '../data/metricPresentation.js';
 
 const app = useApp();
 const s = computed(() => app.state);
 const p = computed(() => app.state.picker);
 
 const tabs = [
-  { key: 'ccb', label: '建设银行' },
-  { key: 'icbc', label: '工商银行' },
-  { key: 'cmb', label: '招商银行' },
-  { key: 'fund', label: '公募基金' },
-  { key: 'boc', label: '中银渠道' },
-  { key: 'etf', label: '场内 ETF' },
+  { value: 'ccb', label: '建设银行' },
+  { value: 'icbc', label: '工商银行' },
+  { value: 'cmb', label: '招商银行' },
+  { value: 'fund', label: '公募基金' },
+  { value: 'boc', label: '中银渠道' },
+  { value: 'etf', label: '场内 ETF' },
 ];
+
+const RISK_LABELS = { R1: 'R1 低风险', R2: 'R2 中低风险', R3: 'R3 中风险', R4: 'R4 中高风险', R5: 'R5 高风险' };
+const availableRisks = computed(() => (Array.isArray(p.value.available_risks) ? p.value.available_risks : []));
+const curInterval = computed(() => (INTERVAL_OPTIONS.some((o) => o.value === p.value.interval) ? p.value.interval : '7d'));
+const intervalSortKey = computed(() => ({ '7d': 'yield7d', '1m': 'ret1m', '3m': 'ret3m', '1y': 'ret1y' }[curInterval.value] || 'yield7d'));
 
 const kw = ref(p.value.keyword || '');
 let kwTimer = null;
 
 const isBankTab = computed(() => ['ccb', 'icbc', 'cmb', 'boc'].includes(p.value.tab));
 const totalPages = computed(() => Math.max(1, Math.ceil((p.value.total || 0) / (p.value.pageSize || 40))));
+const hasActiveFilters = computed(() => {
+  const sb = p.value.sortBy || 'date';
+  return !!(kw.value.trim() || p.value.keyword || p.value.risk || p.value.manager || p.value.onlyIncome
+    || (isBankTab.value && !p.value.onlyOpen) || (sb !== 'date') || curInterval.value !== '7d');
+});
+
+const pageItems = computed(() => {
+  const total = totalPages.value, cur = p.value.page || 1;
+  const nums = new Set([1, total]);
+  for (let i = cur - 2; i <= cur + 2; i++) if (i >= 1 && i <= total) nums.add(i);
+  const arr = Array.from(nums).sort((a, b) => a - b);
+  const out = [];
+  let prev = 0;
+  for (const n of arr) {
+    if (n - prev > 1) out.push({ key: 'gap-' + prev, gap: true });
+    out.push({ key: 'pg-' + n, n });
+    prev = n;
+  }
+  return out;
+});
 
 onMounted(() => {
   if (!p.value.items || !p.value.items.length) app.loadPicker().catch(() => {});
@@ -36,22 +63,21 @@ function onKw(e) {
 
 function resetFilters() {
   kw.value = '';
-  app.setPickerFilter({ keyword: '', risk: '', onlyIncome: false, onlyOpen: true, manager: '', sortBy: 'date', page: 1 });
+  app.setPickerFilter({ keyword: '', risk: '', onlyIncome: false, onlyOpen: true, manager: '', sortBy: 'date', interval: '7d', page: 1 });
 }
 
-function sortArrow(group) {
-  const s = p.value.sortBy || 'date';
-  if (group === 'yield7d') return (s === 'yield7d' || s === 'y7_desc') ? ' ↓' : (s === 'yield7d_asc' || s === 'y7_asc') ? ' ↑' : '';
-  if (group === 'wanshou') return (s === 'wanshou' || s === 'wanshou_desc') ? ' ↓' : s === 'wanshou_asc' ? ' ↑' : '';
+function sortArrowFor(base) {
+  const sBy = p.value.sortBy || 'date';
+  if (sBy === base) return ' ↓';
+  if (sBy === base + '_asc') return ' ↑';
+  if (base === 'yield7d') return (sBy === 'y7_desc') ? ' ↓' : sBy === 'y7_asc' ? ' ↑' : '';
   return '';
 }
 
-function itemWanshou(it) { return it.wanshou !== undefined && it.wanshou !== null ? it.wanshou : (it.metrics && it.metrics.wanshou); }
-function itemY7(it) { return it.yield7d_pct !== undefined && it.yield7d_pct !== null ? it.yield7d_pct : (it.metrics && it.metrics.yield7d_pct); }
-function itemNav(it) { return it.latest_nav !== undefined && it.latest_nav !== null ? it.latest_nav : (it.metrics && it.metrics.unit_nav); }
-function itemDate(it) { return it.nav_date || (it.metrics && it.metrics.as_of) || '—'; }
+function metricsOf(it) { return pickerItemMetrics(it, curInterval.value); }
+function itemDate(it) { return it.nav_date || it.metrics?.as_of || it.cross_info?.nav_date || '—'; }
 function itemCode(it) { return it.share_code || it.code_label || ''; }
-function itemMgr(it) { return it.manager_org || it.manager_short || it.subtitle || ''; }
+function itemMgr(it) { return it.manager_org || it.manager_short || ''; }
 function itemTitle(it) { return it.title || it.name || '未命名产品'; }
 function pkOf(it) { return it.provider_key || it.ref; }
 function isWatched(it) { return app.state.watchlist.indexOf(pkOf(it)) >= 0; }
@@ -61,7 +87,6 @@ function openTx(it) {
   app.openTxModal({ provider_key: pkOf(it), title: itemTitle(it), unit_kind: it.unit_kind || 'nav', asset_type: it.asset_type });
 }
 
-// Distribution scale positions
 const distScale = computed(() => {
   const d = p.value.dist;
   if (!d || !d.enough) return null;
@@ -81,7 +106,7 @@ const distScale = computed(() => {
     <section class="page-head-row">
       <div>
         <h1 class="page-title">选品 · 看清再挑</h1>
-        <p class="page-sub">公开真实数据，可按 7 日年化、万份收益与净值自主排序对比；排序仅供横向参考，不构成产品推荐。</p>
+        <p class="page-sub">公开真实数据，可按区间年化、万份收益与净值自主排序对比；排序仅供横向参考，不构成产品推荐。</p>
       </div>
     </section>
 
@@ -90,10 +115,9 @@ const distScale = computed(() => {
       <div class="card-head">
         <div>
           <h2 class="card-title">我的自选观察池 <span class="badge b-muted" style="margin-left:4px">{{ s.watchlistItems.length }}</span></h2>
-          <p class="card-sub">常看的产品放在这里，曲线和净值自动更新</p>
         </div>
       </div>
-      <div v-if="!s.watchlistItems.length" class="empty-mini">自选池还是空的。在下方选品列表点「自选」，或在顶部搜索产品加入。</div>
+      <div v-if="!s.watchlistItems.length" class="watch-empty-bar muted small">自选池还是空的，在下方列表点「自选」即可加入常看产品。</div>
       <div v-else class="watch-scroll">
         <div v-for="w in s.watchlistItems" :key="w.provider_key" class="watch-card">
           <div class="watch-card-top">
@@ -105,15 +129,17 @@ const distScale = computed(() => {
           </div>
           <div class="watch-nums">
             <div>
-              <div class="muted xs">{{ w.unit_kind === 'income' ? '万份收益' : '单位净值' }}</div>
-              <div class="strong num">{{ w.unit_kind === 'income' ? fmtNum(w.metrics?.wanshou, 4) : fmtNum(w.metrics?.unit_nav, 4) }}</div>
+              <div class="muted xs">{{ metricsOf(w).primaryLabel }}</div>
+              <div class="strong num">{{ metricsOf(w).primaryText }}</div>
             </div>
             <div class="text-r">
-              <div class="muted xs">7 日年化</div>
-              <div class="strong num">{{ w.metrics?.yield7d_pct !== null && w.metrics?.yield7d_pct !== undefined ? fmtNum(w.metrics.yield7d_pct) + '%' : '—' }}</div>
+              <div class="muted xs">{{ metricsOf(w).secondaryLabel }}</div>
+              <div class="strong num" :class="trendClass(metricsOf(w).secondaryValue)">{{ metricsOf(w).secondaryText }}</div>
             </div>
           </div>
-          <div class="muted xs" style="margin:6px 0 10px">{{ w.manager_short || '—' }} · 归属 {{ w.metrics?.as_of || '—' }}</div>
+          <div class="muted xs" style="margin:6px 0 10px">
+            {{ w.manager_short || '—' }} · 归属 {{ w.metrics?.as_of || w.nav_date || '—' }}<template v-if="metricsOf(w).termText"> · {{ metricsOf(w).termText }}</template>
+          </div>
           <div class="watch-ops">
             <button type="button" class="btn btn-xs" :class="isCmp(w) ? 'btn-soft' : 'btn-ghost'" @click="app.toggleCompare(pkOf(w))">{{ isCmp(w) ? '已对比' : '对比' }}</button>
             <button type="button" class="btn btn-xs btn-soft" @click="openTx(w)">记一笔</button>
@@ -127,9 +153,12 @@ const distScale = computed(() => {
     <!-- Market picker -->
     <section class="card">
       <div class="picker-tabs-wrap">
-        <div class="seg picker-tabs" role="tablist">
-          <button v-for="t in tabs" :key="t.key" type="button" role="tab" :class="{ active: p.tab === t.key }" @click="app.setPickerFilter({ tab: t.key })">{{ t.label }}</button>
-        </div>
+        <SegmentedControl :model-value="p.tab" :options="tabs" aria-label="选品渠道" @update:model-value="app.setPickerFilter({ tab: $event })" />
+      </div>
+
+      <div class="interval-row">
+        <span class="muted small interval-label">收益区间</span>
+        <SegmentedControl :model-value="curInterval" :options="INTERVAL_OPTIONS" size="sm" aria-label="收益区间口径" @update:model-value="app.setPickerInterval($event)" />
       </div>
 
       <!-- Filter bar -->
@@ -138,36 +167,37 @@ const distScale = computed(() => {
           <AppIcon name="search" :size="15" class="filter-ic" />
           <input :value="kw" class="input" style="padding-left:32px" placeholder="筛选名称 / 代码 / 管理人" @input="onKw" />
         </div>
-        <select class="select filter-risk" :value="p.risk" aria-label="风险等级筛选" @change="app.setPickerFilter({ risk: $event.target.value })">
+        <select v-if="availableRisks.length" class="select filter-risk" :value="p.risk" aria-label="风险等级筛选" @change="app.setPickerFilter({ risk: $event.target.value })">
           <option value="">风险不限</option>
-          <option value="R1">R1 低风险</option>
-          <option value="R2">R2 中低风险</option>
-          <option value="R3">R3 中风险</option>
-          <option value="R4">R4 中高风险</option>
-          <option value="R5">R5 高风险</option>
+          <option v-for="r in availableRisks" :key="r" :value="r">{{ RISK_LABELS[r] || r }}</option>
         </select>
         <label v-if="isBankTab" class="check-line filter-check">
           <input type="checkbox" :checked="p.onlyOpen" @change="app.setPickerFilter({ onlyOpen: $event.target.checked })" /> <span>只看在售 / 近期披露</span>
         </label>
-        <label class="check-line filter-check">
+        <label v-if="p.tab !== 'etf'" class="check-line filter-check">
           <input type="checkbox" :checked="p.onlyIncome" @change="app.setPickerFilter({ onlyIncome: $event.target.checked })" /> <span>只看万份收益型</span>
         </label>
         <select class="select filter-sort" :value="p.sortBy || 'date'" aria-label="排序方式" @change="app.setPickerSort($event.target.value)">
           <option value="date">按归属日期（默认）</option>
           <option value="yield7d">7 日年化 从高到低</option>
           <option value="yield7d_asc">7 日年化 从低到高</option>
+          <option value="ret1m">近1月指标 从高到低</option>
+          <option value="ret3m">近3月指标 从高到低</option>
+          <option value="ret1y">近1年指标 从高到低</option>
           <option value="wanshou">万份收益 从高到低</option>
           <option value="wanshou_asc">万份收益 从低到高</option>
           <option value="unit_nav">单位净值 从高到低</option>
           <option value="code">按代码</option>
           <option value="name">按名称</option>
         </select>
-        <button type="button" class="btn btn-sm btn-ghost" @click="resetFilters">重置筛选</button>
+        <button v-if="hasActiveFilters" type="button" class="btn btn-sm btn-ghost" @click="resetFilters">重置筛选</button>
       </div>
       <p v-if="isBankTab" class="muted xs filter-hint">
         {{ p.onlyOpen ? '默认只显示近 30 天内有最新净值 / 万份收益披露的在售产品（含节假日预披露）；取消勾选可查看历史全部产品。实际可申购状态以银行 App 为准。' : '当前显示该行全部披露产品（含历史已到期 / 非在售），请结合归属日判断是否仍在售。' }}
       </p>
-      <p class="muted xs filter-hint" style="margin-top:2px">排序按各自最新一期公开披露数据计算，无披露值排在末尾；仅便于横向对比，不构成产品推荐或收益承诺，请同时看风险等级与归属日。</p>
+      <p class="muted xs filter-hint" style="margin-top:2px">
+        银行理财区间值为历史净值折算年化；公募基金近1/3月/1年为区间涨跌（非年化）；现金类展示官方 7 日年化。无披露值排末尾，不构成产品推荐或收益承诺。
+      </p>
 
       <!-- Distribution -->
       <div v-if="p.dist" class="dist-card">
@@ -193,13 +223,20 @@ const distScale = computed(() => {
       </div>
 
       <!-- Pagination top -->
-      <div class="pager-bar">
+      <div v-if="totalPages > 1" class="pager-bar">
         <span class="muted small">共 <strong>{{ p.total || 0 }}</strong> 只 · 第 {{ p.page }} / {{ totalPages }} 页</span>
-        <div class="btn-row" style="gap:6px">
+        <div class="pager-right">
           <button type="button" class="btn btn-sm btn-ghost" :disabled="p.page <= 1 || p.loading" @click="app.pickerPage(-1)"><AppIcon name="chevronLeft" :size="14" /> 上一页</button>
+          <div class="pager-nums">
+            <template v-for="pg in pageItems" :key="pg.key">
+              <span v-if="pg.gap" class="muted small">…</span>
+              <button v-else type="button" class="btn btn-xs" :class="pg.n === p.page ? 'btn-primary' : 'btn-ghost'" :disabled="p.loading || pg.n === p.page" @click="app.setPickerPage(pg.n)">{{ pg.n }}</button>
+            </template>
+          </div>
           <button type="button" class="btn btn-sm btn-ghost" :disabled="p.page >= totalPages || p.loading" @click="app.pickerPage(1)">下一页 <AppIcon name="chevronRight" :size="14" /></button>
         </div>
       </div>
+      <div v-else class="picker-count-line muted xs">共 {{ p.total || 0 }} 只产品</div>
 
       <!-- Products -->
       <div v-if="p.loading" class="loading-rows">
@@ -213,9 +250,9 @@ const distScale = computed(() => {
             <thead>
               <tr>
                 <th>产品名称 / 代码</th>
-                <th>管理人 / 风险</th>
-                <th class="num-r sort-th" title="点击按万份收益排序" @click="app.setPickerSort('wanshou', { toggle: true })">万份收益 / 单位净值<span class="sort-ind">{{ sortArrow('wanshou') }}</span></th>
-                <th class="num-r sort-th" title="点击按 7 日年化排序" @click="app.setPickerSort('yield7d', { toggle: true })">7 日年化<span class="sort-ind">{{ sortArrow('yield7d') }}</span></th>
+                <th>管理人 / 期限 / 风险</th>
+                <th class="num-r sort-th" title="点击按万份收益/单位净值排序" @click="app.setPickerSort('wanshou', { toggle: true })">万份收益 / 单位净值<span class="sort-ind">{{ sortArrowFor('wanshou') }}</span></th>
+                <th class="num-r sort-th" title="点击按当前所选区间指标排序" @click="app.setPickerSort(intervalSortKey, { toggle: true })">{{ INTERVAL_OPTIONS.find((o) => o.value === curInterval).label }}<span class="sort-ind">{{ sortArrowFor(intervalSortKey) }}</span></th>
                 <th>开放状态 / 归属日</th>
                 <th class="ops-col">操作</th>
               </tr>
@@ -229,18 +266,22 @@ const distScale = computed(() => {
                     <span class="badge" :class="tierInfo(it.data_tier).cls">{{ tierInfo(it.data_tier).label }}</span>
                   </div>
                 </td>
-                <td><div class="small">{{ itemMgr(it) || '—' }}</div><span v-if="it.risk_level" class="badge b-blue" style="margin-top:4px">{{ it.risk_level }}</span></td>
-                <td class="num-r">
-                  <template v-if="it.unit_kind === 'income' || (itemWanshou(it) !== undefined && itemWanshou(it) !== null)">
-                    <div class="strong num">{{ fmtNum(itemWanshou(it), 4) }}</div>
-                    <div class="muted xs">万份收益</div>
-                  </template>
-                  <template v-else>
-                    <div class="strong num">{{ itemNav(it) !== undefined && itemNav(it) !== null ? fmtNum(itemNav(it), 4) : '—' }}</div>
-                    <div class="muted xs">单位净值</div>
-                  </template>
+                <td>
+                  <div class="small">{{ itemMgr(it) || '—' }}</div>
+                  <div class="tag-row" style="margin-top:4px">
+                    <span v-if="it.risk_level" class="badge b-blue">{{ it.risk_level }}</span>
+                    <span v-if="metricsOf(it).termText" class="badge b-muted">{{ metricsOf(it).termText }}</span>
+                    <span v-if="metricsOf(it).minBuy !== null && metricsOf(it).minBuy !== undefined" class="muted xs">{{ metricsOf(it).minBuyText }}</span>
+                  </div>
                 </td>
-                <td class="num-r"><div class="num" :class="itemY7(it) !== undefined && itemY7(it) !== null ? 'strong up-text' : 'muted'">{{ itemY7(it) !== undefined && itemY7(it) !== null ? fmtNum(itemY7(it)) + '%' : '—' }}</div></td>
+                <td class="num-r">
+                  <div class="strong num">{{ metricsOf(it).primaryText }}</div>
+                  <div class="muted xs">{{ metricsOf(it).primaryLabel }}</div>
+                </td>
+                <td class="num-r">
+                  <div class="num strong" :class="trendClass(metricsOf(it).secondaryValue)">{{ metricsOf(it).secondaryText }}</div>
+                  <div class="muted xs">{{ metricsOf(it).secondaryLabel }}</div>
+                </td>
                 <td><span class="badge" :class="openStatusInfo(it.open_status).cls">{{ openStatusInfo(it.open_status).label }}</span><div class="muted xs" style="margin-top:4px">归属 {{ itemDate(it) }}</div></td>
                 <td class="ops-col">
                   <div class="row-ops">
@@ -264,15 +305,17 @@ const distScale = computed(() => {
               <span v-if="it.risk_level" class="badge b-blue">{{ it.risk_level }}</span>
               <span class="badge" :class="openStatusInfo(it.open_status).cls">{{ openStatusInfo(it.open_status).label }}</span>
             </div>
-            <div class="muted xs" style="margin-top:6px">{{ itemMgr(it) || '—' }} · {{ tierInfo(it.data_tier).label }}</div>
+            <div class="muted xs" style="margin-top:6px">
+              {{ itemMgr(it) || '—' }} · {{ tierInfo(it.data_tier).label }}<template v-if="metricsOf(it).termText"> · {{ metricsOf(it).termText }}</template><template v-if="metricsOf(it).minBuy !== null && metricsOf(it).minBuy !== undefined"> · {{ metricsOf(it).minBuyText }}</template>
+            </div>
             <div class="picker-mcard-nums">
               <div>
-                <span class="muted xs">{{ it.unit_kind === 'income' ? '万份收益' : '单位净值' }}</span>
-                <strong class="num" style="margin-left:6px">{{ it.unit_kind === 'income' ? fmtNum(itemWanshou(it), 4) : fmtNum(itemNav(it), 4) }}</strong>
+                <span class="muted xs">{{ metricsOf(it).primaryLabel }}</span>
+                <strong class="num" style="margin-left:6px">{{ metricsOf(it).primaryText }}</strong>
               </div>
               <div>
-                <span class="muted xs">7 日年化</span>
-                <strong class="num" :class="itemY7(it) !== undefined && itemY7(it) !== null ? 'up-text' : 'muted'" style="margin-left:6px">{{ itemY7(it) !== undefined && itemY7(it) !== null ? fmtNum(itemY7(it)) + '%' : '—' }}</strong>
+                <span class="muted xs">{{ metricsOf(it).secondaryLabel }}</span>
+                <strong class="num" :class="trendClass(metricsOf(it).secondaryValue)" style="margin-left:6px">{{ metricsOf(it).secondaryText }}</strong>
               </div>
             </div>
             <div class="muted xs" style="margin-top:4px">净值 / 收益归属日：{{ itemDate(it) }}</div>
@@ -286,10 +329,16 @@ const distScale = computed(() => {
         </div>
       </template>
 
-      <div class="pager-bar" style="border-top:1px solid var(--border); border-bottom:none; margin-top:8px">
+      <div v-if="totalPages > 1" class="pager-bar" style="border-top:1px solid var(--border); border-bottom:none; margin-top:8px">
         <span class="muted small">共 {{ p.total || 0 }} 只 · 第 {{ p.page }} / {{ totalPages }} 页</span>
-        <div class="btn-row" style="gap:6px">
+        <div class="pager-right">
           <button type="button" class="btn btn-sm btn-ghost" :disabled="p.page <= 1 || p.loading" @click="app.pickerPage(-1)">上一页</button>
+          <div class="pager-nums">
+            <template v-for="pg in pageItems" :key="'b' + pg.key">
+              <span v-if="pg.gap" class="muted small">…</span>
+              <button v-else type="button" class="btn btn-xs" :class="pg.n === p.page ? 'btn-primary' : 'btn-ghost'" :disabled="p.loading || pg.n === p.page" @click="app.setPickerPage(pg.n)">{{ pg.n }}</button>
+            </template>
+          </div>
           <button type="button" class="btn btn-sm btn-ghost" :disabled="p.page >= totalPages || p.loading" @click="app.pickerPage(1)">下一页</button>
         </div>
       </div>
@@ -298,3 +347,16 @@ const distScale = computed(() => {
     <footer class="app-footer-note">数据来自公开渠道，仅供参考，不构成投资建议；实际净值与购买状态以银行 App 及管理人公告为准。</footer>
   </div>
 </template>
+
+<style scoped>
+.watch-empty-bar { padding: 8px 10px; background: var(--surface-2); border-radius: 10px; line-height: 1.5; }
+.interval-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 2px 0 10px; }
+.interval-label { flex-shrink: 0; }
+.pager-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pager-nums { display: flex; align-items: center; gap: 4px; }
+.picker-count-line { padding: 8px 0 2px; }
+@media (max-width: 640px) {
+  .pager-right { gap: 4px; }
+  .pager-nums { max-width: 100%; overflow-x: auto; }
+}
+</style>

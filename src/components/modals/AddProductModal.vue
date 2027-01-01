@@ -37,7 +37,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
         <h3 class="modal-title">添加产品</h3>
         <p class="card-sub">搜到后先确认份额代码、管理人和风险等级，再加入自选或记一笔</p>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" @click="app.closeModal()"><AppIcon name="close" :size="18" /></button>
+      <button type="button" class="icon-btn" aria-label="关闭" :disabled="m.busy" @click="app.closeModal()"><AppIcon name="close" :size="18" /></button>
     </div>
 
     <div class="modal-body">
@@ -78,7 +78,9 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
         没搜到？手工输入份额代码建档
       </button>
 
-      <div v-if="manualOpen" class="manual-box">
+      <div class="collapse-grid" :class="{ 'is-open': manualOpen }">
+        <div class="collapse-grid-inner">
+      <div class="manual-box" style="margin-top:10px">
         <div class="form-grid-2">
           <div class="field">
             <label>份额代码 / 基金代码 <span class="req">*</span></label>
@@ -113,7 +115,9 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
         </div>
         <div v-if="m.error" class="inline-error">{{ m.error }}</div>
         <div class="btn-row" style="margin-top:12px">
-          <button type="button" class="btn btn-primary" :disabled="m.busy" @click="app.submitManualProduct()">手工建档并加入自选</button>
+          <button type="button" class="btn btn-primary" :disabled="m.busy" @click="app.submitManualProduct()"><span v-if="m.busy" class="spinner light" /> 手工建档并加入自选</button>
+        </div>
+      </div>
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue';
 import { useApp } from '../runtime/useApp.js';
 import AppIcon from './AppIcon.vue';
+import SegmentedControl from './SegmentedControl.vue';
 import { fmtTime } from './utils.js';
 
 const app = useApp();
@@ -13,6 +14,10 @@ const pairResult = ref(null);
 const localMsg = ref('');
 
 const sync = computed(() => app.state.sync);
+const modeOptions = [
+  { value: 'join', label: '新设备加入已有同步（推荐）' },
+  { value: 'create', label: '第一台主设备：新建同步' },
+];
 
 async function doJoin() {
   localMsg.value = '';
@@ -107,9 +112,8 @@ function askDisable() {
 
     <!-- Not enabled -->
     <div v-else>
-      <div class="seg seg-full" style="margin-bottom:14px">
-        <button type="button" :class="{ active: mode === 'join' }" @click="mode = 'join'">新设备加入已有同步（推荐）</button>
-        <button type="button" :class="{ active: mode === 'create' }" @click="mode = 'create'">我是第一台主设备：新建同步</button>
+      <div style="margin-bottom:14px">
+        <SegmentedControl v-model="mode" :options="modeOptions" full aria-label="同步方式" />
       </div>
 
       <div v-if="mode === 'join'">
@@ -123,7 +127,7 @@ function askDisable() {
         <div v-if="localMsg" class="inline-error">{{ localMsg }}</div>
         <div class="btn-row" style="margin-top:10px">
           <button type="button" class="btn btn-primary" :disabled="sync.busy" @click="doJoin">
-            {{ sync.busy ? '正在加入…' : '配对并加入同步' }}
+            <span v-if="sync.busy" class="spinner light" /> {{ sync.busy ? '正在加入…' : '配对并加入同步' }}
           </button>
         </div>
       </div>
@@ -142,7 +146,7 @@ function askDisable() {
         <div v-if="localMsg" class="inline-error">{{ localMsg }}</div>
         <div class="btn-row" style="margin-top:10px">
           <button type="button" class="btn btn-primary" :disabled="sync.busy" @click="doCreate">
-            {{ sync.busy ? '正在创建…' : '新建加密同步' }}
+            <span v-if="sync.busy" class="spinner light" /> {{ sync.busy ? '正在创建…' : '新建加密同步' }}
           </button>
         </div>
       </div>

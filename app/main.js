@@ -2,6 +2,7 @@ import { createApp } from 'vue';
 import App from '../src/views/AppRoot.vue';
 import '../src/styles/main.css';
 import '../src/styles/layout.css';
+import '../src/styles/motion.css';
 
 if (typeof window !== 'undefined' && !Array.isArray(window.__APP_ERRORS__)) {
   window.__APP_ERRORS__ = [];

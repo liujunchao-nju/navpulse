@@ -1,0 +1,194 @@
+/* 全站统一动效令牌与过渡系统：只动 transform/opacity（grid-template-rows 用于高度折叠），严禁 transition: all。 */
+:root {
+  --motion-press: 90ms;
+  --motion-micro: 130ms;
+  --motion-fast: 170ms;
+  --motion-base: 220ms;
+  --motion-panel: 280ms;
+  --motion-number: 350ms;
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* 按压物理反馈：90ms 下压、170ms 回弹 */
+.btn {
+  transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-micro) var(--ease-out), border-color var(--motion-micro) var(--ease-out), color var(--motion-micro) var(--ease-out), box-shadow var(--motion-micro) var(--ease-out), filter var(--motion-micro) var(--ease-out);
+}
+.btn:active:not(:disabled) { transform: scale(0.97); transition-duration: var(--motion-press); }
+
+.icon-btn {
+  transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-micro) var(--ease-out), color var(--motion-micro) var(--ease-out);
+}
+.icon-btn:active:not(:disabled) { transform: scale(0.95); transition-duration: var(--motion-press); }
+
+.quick-item, .backup-btn, .card-press {
+  transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-micro) var(--ease-out), border-color var(--motion-micro) var(--ease-out), box-shadow var(--motion-micro) var(--ease-out);
+}
+.quick-item:active:not(:disabled), .backup-btn:active:not(:disabled), .card-press:active:not(:disabled) {
+  transform: scale(0.99);
+  transition-duration: var(--motion-press);
+}
+
+.mnav-item, .side-nav-item {
+  transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-micro) var(--ease-out), color var(--motion-micro) var(--ease-out);
+}
+.mnav-item:active, .side-nav-item:active { transform: scale(0.98); transition-duration: var(--motion-press); }
+
+@media (hover: hover) and (pointer: fine) {
+  .card-press:hover { transform: translateY(-1px); }
+  .card-press:hover:active { transform: scale(0.99); }
+  .toast-action:hover, .link-btn:hover { filter: brightness(0.96); }
+}
+
+/* 平滑展开 / 折叠（CSS Grid 行高 0fr -> 1fr） */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows var(--motion-panel) var(--ease-spring), opacity var(--motion-base) var(--ease-out), visibility 0s linear var(--motion-panel);
+}
+.collapse-grid.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows var(--motion-panel) var(--ease-spring), opacity var(--motion-base) var(--ease-out), visibility 0s linear 0s;
+}
+.collapse-grid > .collapse-grid-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 页面切换：out-in 退出 110ms / 进入 170ms */
+.view-enter-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.view-leave-active { transition: opacity 110ms var(--ease-in-out); }
+.view-enter-from { opacity: 0; transform: translateY(4px); }
+.view-leave-to { opacity: 0; transform: translateY(-2px); }
+
+/* 主题 / 防窥图标交叉淡换 */
+.icon-swap-enter-active, .icon-swap-leave-active {
+  transition: opacity var(--motion-micro) var(--ease-out), transform var(--motion-micro) var(--ease-out);
+}
+.icon-swap-enter-from, .icon-swap-leave-to { opacity: 0; transform: scale(0.82); }
+
+/* 日历切月方向滑动（8px） */
+.cal-next-enter-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.cal-next-leave-active { transition: opacity 110ms var(--ease-in-out); }
+.cal-prev-enter-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.cal-prev-leave-active { transition: opacity 110ms var(--ease-in-out); }
+.cal-next-enter-from { opacity: 0; transform: translateX(8px); }
+.cal-next-leave-to { opacity: 0; transform: translateX(-8px); }
+.cal-prev-enter-from { opacity: 0; transform: translateX(-8px); }
+.cal-prev-leave-to { opacity: 0; transform: translateX(8px); }
+
+/* 通用列表 / 芯片增删过渡 */
+.list-fade-enter-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out); }
+.list-fade-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.list-fade-enter-from, .list-fade-leave-to { opacity: 0; transform: translateY(6px); }
+.list-fade-move { transition: transform var(--motion-base) var(--ease-spring); }
+
+.chip-enter-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out); }
+.chip-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.chip-enter-from, .chip-leave-to { opacity: 0; transform: scale(0.92); }
+.chip-move { transition: transform var(--motion-base) var(--ease-spring); }
+
+/* 弹窗：桌面轻量缩放淡入淡出；移动端底部滑入滑出（外层 leave 时长大于内层 transform，消除末帧截断） */
+.modal-enter-active { transition: opacity var(--motion-base) var(--ease-out); }
+.modal-leave-active { transition: opacity 200ms var(--ease-exit); }
+.modal-enter-from, .modal-leave-to { opacity: 0; }
+.modal-enter-active .modal-card { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-spring); }
+.modal-leave-active .modal-card { transition: opacity 160ms var(--ease-exit), transform 190ms var(--ease-in-out); }
+.modal-enter-from .modal-card { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.98); }
+.modal-leave-to .modal-card { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.99); }
+
+.modal-grabber {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0 2px;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.modal-grabber > span {
+  width: 38px;
+  height: 4.5px;
+  border-radius: 99px;
+  background: var(--border-strong);
+  display: block;
+}
+
+/* 详情抽屉：桌面右侧 280ms 滑入 */
+.drawer-enter-active { transition: transform var(--motion-panel) var(--ease-spring), opacity var(--motion-base) var(--ease-out); }
+.drawer-leave-active { transition: transform 230ms var(--ease-exit), opacity 200ms var(--ease-exit); }
+.drawer-enter-from, .drawer-leave-to { transform: translate3d(102%, 0, 0); }
+
+.drawer-grabber {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0 4px;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+}
+.drawer-grabber > span {
+  width: 38px;
+  height: 4.5px;
+  border-radius: 99px;
+  background: var(--border-strong);
+  display: block;
+}
+
+@media (max-width: 640px) {
+  .modal-enter-active { transition: opacity var(--motion-base) var(--ease-out); }
+  .modal-leave-active { transition: opacity 210ms var(--ease-exit); }
+  .modal-enter-active .modal-card { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-panel) var(--ease-spring); }
+  .modal-leave-active .modal-card { transition: opacity 180ms var(--ease-out), transform 200ms var(--ease-exit); }
+  .modal-enter-from .modal-card { opacity: 1; transform: translate3d(0, 100%, 0); }
+  .modal-leave-to .modal-card { opacity: 1; transform: translate3d(0, 100%, 0); }
+  .modal-grabber { display: flex; }
+  .modal-card .modal-head { touch-action: none; user-select: none; }
+
+  .detail-drawer {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: 88dvh;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 22px 22px 0 0;
+    display: flex;
+    flex-direction: column;
+    transform: translate3d(0, 0, 0);
+  }
+  .detail-drawer .drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .detail-drawer .drawer-head { touch-action: none; user-select: none; cursor: grab; }
+  .detail-drawer .drawer-head button { cursor: pointer; }
+  .drawer-grabber { display: flex; }
+  .drawer-enter-active { transition: transform var(--motion-panel) var(--ease-spring), opacity var(--motion-base) var(--ease-out); }
+  .drawer-leave-active { transition: transform 220ms var(--ease-exit), opacity 200ms var(--ease-exit); }
+  .drawer-enter-from, .drawer-leave-to { transform: translate3d(0, 100%, 0); opacity: 1; }
+}
+
+@media (min-width: 641px) {
+  .detail-drawer.drawer-enter-from,
+  .detail-drawer.drawer-leave-to { transform: translate3d(102%, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapse-grid, .collapse-grid.is-open { transition: opacity 0.001ms !important; }
+  .view-enter-active, .view-leave-active, .icon-swap-enter-active, .icon-swap-leave-active,
+  .list-fade-enter-active, .list-fade-leave-active, .list-fade-move,
+  .chip-enter-active, .chip-leave-active, .chip-move { transition: opacity 0.001ms !important; transform: none !important; }
+  .view-enter-from, .view-leave-to, .list-fade-enter-from, .list-fade-leave-to { transform: none; }
+  .drawer-enter-from, .drawer-leave-to { transform: none; }
+  .modal-enter-from .modal-card, .modal-leave-to .modal-card { transform: none; }
+  .cal-next-enter-from, .cal-next-leave-to, .cal-prev-enter-from, .cal-prev-leave-to { transform: none; }
+  .np-seg-thumb { transition: none !important; }
+}

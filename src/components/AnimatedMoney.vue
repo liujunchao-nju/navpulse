@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, computed, onBeforeUnmount } from 'vue';
 import { trendClass } from './utils.js';
+import { useMotion } from '../composables/useMotion.js';
 
 const props = defineProps({
   value: { type: [Number, String], default: 0 },
@@ -13,38 +14,31 @@ const props = defineProps({
 });
 
 const displayNum = ref(Number(props.value || 0));
+const { prefersReducedMotion, animateValue } = useMotion();
+let currentAnim = null;
 let rafId = null;
-let animToken = 0;
 
-function prefersReduced() {
-  try { return typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
-  catch (e) { return false; }
-}
-
-watch(() => props.value, (nv, ov) => {
+watch([() => props.value, () => props.hide, prefersReducedMotion], ([nv]) => {
   const target = Number(nv || 0);
   const from = Number(displayNum.value || 0);
-  animToken++;
-  const token = animToken;
+  if (currentAnim) { currentAnim.cancel(); currentAnim = null; }
   if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-  if (props.hide || prefersReduced() || !Number.isFinite(target) || Math.abs(target - from) < 1e-9) {
+  if (props.hide || prefersReducedMotion.value || !Number.isFinite(target) || Math.abs(target - from) < 1e-9 || typeof requestAnimationFrame !== 'function') {
     displayNum.value = target;
     return;
   }
-  const start = performance.now();
-  const dur = 350;
-  const tick = (now) => {
-    if (token !== animToken) return;
-    const t = Math.min(1, (now - start) / dur);
-    const e = 1 - Math.pow(1 - t, 3); // easeOutCubic
-    displayNum.value = from + (target - from) * e;
-    if (t < 1) rafId = requestAnimationFrame(tick);
-    else { displayNum.value = target; rafId = null; }
-  };
-  rafId = requestAnimationFrame(tick);
+  const h = animateValue({
+    from,
+    to: target,
+    duration: 350,
+    easing: (t) => 1 - Math.pow(1 - t, 3),
+    onUpdate: (v) => { displayNum.value = v; },
+  });
+  if (h && !h.done) currentAnim = h;
+  else currentAnim = null;
 }, { immediate: true });
 
-onBeforeUnmount(() => { animToken++; if (rafId) cancelAnimationFrame(rafId); });
+onBeforeUnmount(() => { if (currentAnim) currentAnim.cancel(); if (rafId) cancelAnimationFrame(rafId); });
 
 const cls = computed(() => props.colored ? trendClass(props.value) : '');
 const text = computed(() => {

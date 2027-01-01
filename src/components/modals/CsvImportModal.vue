@@ -10,12 +10,14 @@ const fileName = ref('');
 const channel = ref('工商银行');
 const busy = ref(false);
 const err = ref('');
+const resultNote = ref('');
 
 function onFile(e) {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
   fileName.value = f.name;
   err.value = '';
+  resultNote.value = '';
   const reader = new FileReader();
   reader.onload = () => { csvText.value = String(reader.result || ''); };
   reader.onerror = () => { err.value = '读取文件失败，请重试'; };
@@ -24,15 +26,23 @@ function onFile(e) {
 
 async function submit() {
   err.value = '';
+  resultNote.value = '';
   if (!csvText.value.trim()) { err.value = '请先选择 CSV 文件'; return; }
   busy.value = true;
+  app.state.modal.busy = true;
   try {
-    await app.importCsvText(csvText.value, channel.value.trim() || '默认渠道');
-    app.closeModal(true);
+    const res = await app.importCsvText(csvText.value, channel.value.trim() || '默认渠道');
+    if (res && res.imported > 0) app.closeModal(true);
+    else {
+      resultNote.value = `本次未导入任何记录（跳过 ${res ? res.skipped : 0} 笔，失败 ${res ? res.errors : 0} 笔）。请核对代码是否为精确份额代码后重试；已跳过项不会重复写入。`;
+      app.state.modal.busy = false;
+    }
   } catch (e) {
     err.value = (e && e.message) || String(e);
+    app.state.modal.busy = false;
   } finally {
     busy.value = false;
+    app.state.modal.busy = false;
   }
 }
 </script>
@@ -44,7 +54,7 @@ async function submit() {
         <h3 class="modal-title">CSV 表格导入</h3>
         <p class="card-sub">适合从 Excel 整理好的历史交易记录一次性导入</p>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" @click="app.closeModal()"><AppIcon name="close" :size="18" /></button>
+      <button type="button" class="icon-btn" aria-label="关闭" :disabled="busy || m.busy" @click="app.closeModal()"><AppIcon name="close" :size="18" /></button>
     </div>
 
     <div class="modal-body">
@@ -65,11 +75,12 @@ async function submit() {
         <input v-model="channel" class="input" placeholder="例如：工商银行" />
       </div>
       <div v-if="err" class="inline-error" style="margin-top:10px">{{ err }}</div>
+      <div v-if="resultNote" class="notice-note" style="margin-top:10px">{{ resultNote }}</div>
       <div v-if="m.error" class="inline-error" style="margin-top:10px">{{ m.error }}</div>
     </div>
 
     <div class="modal-foot">
-      <button type="button" class="btn btn-ghost" :disabled="busy" @click="app.closeModal()">取消</button>
+      <button type="button" class="btn btn-ghost" :disabled="busy || m.busy" @click="app.closeModal()">取消</button>
       <button type="button" class="btn btn-primary" :disabled="busy || !csvText" @click="submit">{{ busy ? '导入中…' : '开始导入' }}</button>
     </div>
   </div>

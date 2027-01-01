@@ -2,6 +2,7 @@
 import { ref, computed, onBeforeUnmount } from 'vue';
 import { useApp } from '../../runtime/useApp.js';
 import AppIcon from '../AppIcon.vue';
+import SegmentedControl from '../SegmentedControl.vue';
 
 const app = useApp();
 const tx = computed(() => app.state.txDraft);
@@ -10,15 +11,25 @@ const m = computed(() => app.state.modal);
 let debTimer = null;
 const instInput = ref('');
 
-const isDividend = computed(() => tx.value.side === 'DIVIDEND');
-const isConfirmed = computed(() => tx.value.confirmedMode === 'confirmed' || isDividend.value);
-const unitKindText = computed(() => (tx.value.instrument_unit_kind === 'income' ? '万份收益口径' : '单位净值口径'));
+const isIncome = computed(() => tx.value.instrument_unit_kind === 'income');
+const isDividend = computed(() => !isIncome.value && tx.value.side === 'DIVIDEND');
+const isConfirmed = computed(() => isIncome.value || tx.value.confirmedMode === 'confirmed' || isDividend.value);
+const unitKindText = computed(() => (isIncome.value ? '万份收益口径 · 按金额记账' : '单位净值口径'));
+
+const sideOptions = computed(() => isIncome.value
+  ? [{ value: 'BUY', label: '转入（买入）' }, { value: 'SELL', label: '取出（卖出）' }]
+  : [{ value: 'BUY', label: '买入 / 申购' }, { value: 'SELL', label: '卖出 / 赎回' }, { value: 'DIVIDEND', label: '现金分红' }]);
+const modeOptions = [
+  { value: 'pending', label: '按在途申购（净值未出）' },
+  { value: 'confirmed', label: '已知确认净值（直接入账）' },
+];
 
 function setSide(side) {
   app.setTxDraft({ side });
 }
 
 function setMode(mode) {
+  if (isIncome.value) return;
   app.setTxDraft({ confirmedMode: mode });
 }
 
@@ -30,7 +41,7 @@ function onInstInput(e) {
 }
 
 function clearInst() {
-  app.setTxDraft({ instrument_id: '', instrument_title: '', instResults: [], instQuery: '', previewText: '' });
+  app.setTxDraft({ instrument_id: '', instrument_title: '', instrument_unit_kind: 'nav', instResults: [], instQuery: '', previewText: '', nav: '', shares: '', confirmedMode: 'pending' });
   instInput.value = '';
 }
 
@@ -44,7 +55,6 @@ async function addAndSelect(c) {
   if (!app.state.watchlist.includes(pk)) {
     await app.addCandidate(c, { openTxAfter: false, silent: true });
   }
-  // addCandidate may have reset txDraft if openTxAfter true — we passed false, so txDraft is intact; re-select into current txDraft
   app.chooseTxCandidate(Object.assign({}, c, { provider_key: pk }));
 }
 
@@ -62,6 +72,7 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
     </div>
 
     <div class="modal-body">
+      <fieldset :disabled="m.busy" style="border:0; padding:0; margin:0; min-width:0">
       <!-- Instrument selector -->
       <div v-if="!tx.instrument_id" class="field">
         <label>选择产品 <span class="req">*</span></label>
@@ -87,7 +98,7 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
         </div>
         <div class="row-between" style="margin-top:10px">
           <span class="muted xs">搜不到？检查代码或直接手工建档</span>
-          <button type="button" class="btn btn-sm btn-ghost" @click="app.openModal('addProduct', { query: instInput || tx.instQuery })">没找到？添加新产品</button>
+          <button type="button" class="btn btn-sm btn-ghost" :disabled="m.busy" @click="app.openModal('addProduct', { query: instInput || tx.instQuery })">没找到？添加新产品</button>
         </div>
       </div>
 
@@ -103,24 +114,28 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
       <!-- Side -->
       <div class="field">
         <label>方向</label>
-        <div class="seg seg-full">
-          <button type="button" :class="{ active: tx.side === 'BUY' }" @click="setSide('BUY')">买入 / 申购</button>
-          <button type="button" :class="{ active: tx.side === 'SELL' }" @click="setSide('SELL')">卖出 / 赎回</button>
-          <button type="button" :class="{ active: tx.side === 'DIVIDEND' }" @click="setSide('DIVIDEND')">现金分红</button>
-        </div>
+        <SegmentedControl :model-value="tx.side" :options="sideOptions" full aria-label="交易方向" @update:model-value="setSide" />
       </div>
 
-      <!-- Confirmed mode toggle (hidden for dividend) -->
-      <div v-if="!isDividend" class="field">
+      <!-- Confirmed mode toggle (hidden for dividend & income) -->
+      <div v-if="!isDividend && !isIncome" class="field">
         <label>净值确认方式</label>
-        <div class="seg seg-full">
-          <button type="button" :class="{ active: tx.confirmedMode === 'pending' }" @click="setMode('pending')">按在途申购（净值未出）</button>
-          <button type="button" :class="{ active: tx.confirmedMode === 'confirmed' }" @click="setMode('confirmed')">已知确认净值（直接入账）</button>
-        </div>
+        <SegmentedControl :model-value="tx.confirmedMode" :options="modeOptions" full aria-label="净值确认方式" @update:model-value="setMode" />
       </div>
+
+      <!-- INCOME: amount-only, direct confirmed -->
+      <template v-if="isIncome">
+        <div class="field">
+          <label>{{ tx.side === 'SELL' ? '取出金额（元）' : '转入金额（元）' }} <span class="req">*</span></label>
+          <input :value="tx.amount" type="number" inputmode="decimal" min="0" step="0.01" class="input" placeholder="如 10000" data-testid="tx-amount" @input="app.setTxDraft({ amount: $event.target.value })" />
+        </div>
+        <div class="info-strip">
+          现金管理类产品按金额与每日万份收益计息，直接确认入账，无需填写单位净值、份额或手续费。
+        </div>
+      </template>
 
       <!-- PENDING fields -->
-      <template v-if="!isConfirmed">
+      <template v-else-if="!isConfirmed">
         <div class="form-grid-2">
           <div class="field">
             <label>{{ tx.side === 'SELL' ? '卖出金额（元，可填份额代替）' : '买入金额（元）' }} <span v-if="tx.side !== 'SELL'" class="req">*</span></label>
@@ -130,7 +145,7 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
             <label>卖出份额（可选）</label>
             <input :value="tx.shares" type="number" inputmode="decimal" min="0" step="0.01" class="input" placeholder="与金额二选一" @input="app.setTxDraft({ shares: $event.target.value })" />
           </div>
-          <div class="field" :class="{ 'span-2-mobile': false }">
+          <div class="field">
             <label>手续费（元）</label>
             <input :value="tx.fee" type="number" inputmode="decimal" min="0" step="0.01" class="input" placeholder="0.00" data-testid="tx-fee" @input="app.setTxDraft({ fee: $event.target.value })" />
           </div>
@@ -167,11 +182,12 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
           </div>
           <div class="field">
             <label>手续费（元）</label>
-            <input :value="tx.fee" type="number" inputmode="decimal" min="0" step="0.01" class="input" placeholder="0.00" @input="app.setTxDraft({ fee: $event.target.value })" />
+            <input :value="tx.fee" type="number" inputmode="decimal" min="0" step="0.01" class="input" placeholder="0.00" data-testid="tx-fee" @input="app.setTxDraft({ fee: $event.target.value })" />
           </div>
         </div>
-        <div v-if="tx.previewText" class="preview-bar" data-testid="tx-preview">{{ tx.previewText }}</div>
       </template>
+
+      <div v-if="tx.previewText" class="preview-bar" style="margin-top:12px" data-testid="tx-preview">{{ tx.previewText }}</div>
 
       <!-- Date / Channel / Note -->
       <div class="form-grid-2">
@@ -193,6 +209,7 @@ onBeforeUnmount(() => { if (debTimer) clearTimeout(debTimer); });
       </div>
 
       <div v-if="m.error" class="inline-error" role="alert">{{ m.error }}</div>
+      </fieldset>
     </div>
 
     <div class="modal-foot">

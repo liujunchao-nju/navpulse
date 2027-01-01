@@ -4,6 +4,7 @@ import { useApp } from '../runtime/useApp.js';
 import AppIcon from '../components/AppIcon.vue';
 import AnimatedMoney from '../components/AnimatedMoney.vue';
 import LazyEChart from '../components/LazyEChart.vue';
+import SegmentedControl from '../components/SegmentedControl.vue';
 import { fmtMoney, fmtSigned, trendClass, assetLabel, shortMd } from '../components/utils.js';
 
 const app = useApp();
@@ -64,18 +65,27 @@ function moneyOrHide(v) {
 const trendOption = computed(() => {
   const rows = Array.isArray(s.value.overview.series) ? s.value.overview.series : [];
   const dates = rows.map((r) => String(r.date || '').slice(5));
-  const gains = rows.map((r) => Number(Number(r.gain || 0).toFixed(2)));
+  const hidden = hide.value;
+  const gains = hidden ? rows.map(() => 0) : rows.map((r) => Number(Number(r.gain || 0).toFixed(2)));
+  const lineColor = hidden ? '#8C97A8' : '#C8372D';
   return {
-    tooltip: { trigger: 'axis', valueFormatter: (v) => '¥' + Number(v || 0).toFixed(2) },
+    tooltip: { trigger: 'axis', valueFormatter: (v) => (hidden ? '••••（已防窥）' : '¥' + Number(v || 0).toFixed(2)) },
     xAxis: { type: 'category', data: dates, boundaryGap: false },
-    yAxis: { type: 'value', scale: true, axisLabel: { formatter: (v) => '¥' + (Math.abs(v) < 100 ? Number(v).toFixed(2) : Math.round(v)) } },
+    yAxis: hidden
+      ? { type: 'value', min: -1, max: 1, axisLabel: { formatter: () => '••••' } }
+      : { type: 'value', scale: true, axisLabel: { formatter: (v) => '¥' + (Math.abs(v) < 100 ? Number(v).toFixed(2) : Math.round(v)) } },
     series: [{
-      name: '当日区间收益（元）', type: 'line', data: gains, smooth: 0.25, symbol: 'circle', symbolSize: 5, showSymbol: false,
-      lineStyle: { width: 2.4, color: '#C8372D' }, itemStyle: { color: '#C8372D' },
-      areaStyle: { color: 'rgba(200,55,45,0.08)' },
+      name: '当日区间收益（元）', type: 'line', data: gains, smooth: hidden ? 0 : 0.25, symbol: 'circle', symbolSize: 5, showSymbol: false,
+      lineStyle: { width: 2.4, color: lineColor }, itemStyle: { color: lineColor },
+      areaStyle: { color: hidden ? 'rgba(140,151,168,0.05)' : 'rgba(200,55,45,0.08)' },
     }],
   };
 });
+
+const rangeOptions = [
+  { value: '7', label: '近7天' },
+  { value: '30', label: '近30天' },
+];
 
 // Asset allocation bars
 const ALLOC_COLORS = ['#1E3A5F', '#C8372D', '#D98A0B', '#3B6CB0', '#1D8A63', '#7C6BB0'];
@@ -148,9 +158,11 @@ const calCells = computed(() => {
   return cells;
 });
 
+const calDir = ref('next');
 function shiftMonth(delta) {
   const [y, m] = calMonth.value.split('-').map(Number);
   const dt = new Date(y, m - 1 + delta, 1);
+  calDir.value = delta >= 0 ? 'next' : 'prev';
   calMonth.value = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
   selectedDay.value = '';
 }
@@ -178,10 +190,10 @@ const selectedDayHoldings = computed(() => {
         <p class="page-sub">{{ summaryLine }}</p>
       </div>
       <div class="today-refresh">
-        <button type="button" class="btn btn-primary" :disabled="s.overviewLoading" data-testid="refresh-market-btn" @click="app.refreshMarket({ silent: false })">
-          <span v-if="s.overviewLoading" class="spinner light" />
+        <button type="button" class="btn btn-primary" :disabled="s.refreshing || s.overviewLoading" data-testid="refresh-market-btn" @click="app.refreshMarket({ silent: false })">
+          <span v-if="s.refreshing || s.overviewLoading" class="spinner light" />
           <AppIcon v-else name="refresh" :size="15" />
-          {{ s.overviewLoading ? '正在更新…' : '更新净值' }}
+          {{ s.refreshing || s.overviewLoading ? '正在更新…' : '更新净值' }}
         </button>
         <div class="refresh-meta">
           <div v-if="s.lastRefreshAt">本机上次检查：{{ s.lastRefreshAt }}</div>
@@ -224,21 +236,23 @@ const selectedDayHoldings = computed(() => {
         </div>
       </div>
 
-      <transition name="expand">
-        <div v-if="detailOpen" class="ys-detail">
-          <div v-if="!ys.items || !ys.items.length" class="muted small" style="padding:10px 0">暂无持仓收益明细。添加持仓并记一笔后，这里会逐只列出。</div>
-          <div v-for="(it, i) in ys.items" :key="it.key || i" class="ys-item">
-            <div class="ys-item-left">
-              <div class="strong ellipsis">{{ it.name }}</div>
-              <div class="muted xs">归属日 {{ it.val_date || '—' }} · {{ it.unit_kind === 'income' ? '现金类按万份收益估算' : '净值型按净值差计算' }}</div>
-            </div>
-            <div class="ys-item-right">
-              <AnimatedMoney :value="Number(it.latest_gain || 0)" signed :hide="hide" />
-              <span class="badge" :class="it.is_updated_to_yesterday ? 'b-ok' : 'b-warn'">{{ it.is_updated_to_yesterday ? '已更新至昨日' : '净值停在 ' + shortMd(it.val_date) }}</span>
+      <div class="collapse-grid" :class="{ 'is-open': detailOpen }">
+        <div class="collapse-grid-inner">
+          <div class="ys-detail">
+            <div v-if="!ys.items || !ys.items.length" class="muted small" style="padding:10px 0">暂无持仓收益明细。添加持仓并记一笔后，这里会逐只列出。</div>
+            <div v-for="(it, i) in ys.items" :key="it.key || i" class="ys-item">
+              <div class="ys-item-left">
+                <div class="strong ellipsis">{{ it.name }}</div>
+                <div class="muted xs">归属日 {{ it.val_date || '—' }} · {{ it.unit_kind === 'income' ? '现金类按万份收益估算' : '净值型按净值差计算' }}</div>
+              </div>
+              <div class="ys-item-right">
+                <AnimatedMoney :value="Number(it.latest_gain || 0)" signed :hide="hide" />
+                <span class="badge" :class="it.is_updated_to_yesterday ? 'b-ok' : 'b-warn'">{{ it.is_updated_to_yesterday ? '已更新至昨日' : '净值停在 ' + shortMd(it.val_date) }}</span>
+              </div>
             </div>
           </div>
         </div>
-      </transition>
+      </div>
     </section>
 
 
@@ -252,10 +266,7 @@ const selectedDayHoldings = computed(() => {
       <div class="card kpi-card">
         <div class="kpi-head-row">
           <div class="kpi-label">区间收益</div>
-          <div class="mini-seg">
-            <button type="button" :class="{ active: range === '7' }" @click="range = '7'">近7天</button>
-            <button type="button" :class="{ active: range === '30' }" @click="range = '30'">近30天</button>
-          </div>
+          <SegmentedControl :model-value="range" :options="rangeOptions" size="sm" aria-label="区间收益范围" @update:model-value="range = String($event)" />
         </div>
         <div class="kpi-val"><AnimatedMoney :value="Number(rangeGainVal)" signed :hide="hide" /></div>
         <div class="kpi-sub">{{ range === '7' ? '按最近 7 个披露日收益加总' : '近 30 天净值归属区间合计' }}</div>
@@ -278,6 +289,7 @@ const selectedDayHoldings = computed(() => {
           <span class="badge b-muted">近 30 天</span>
         </div>
         <LazyEChart :option="trendOption" :height="248" label="收益曲线" />
+        <div v-if="hide" class="chart-privacy-note"><span>防窥模式已开启：曲线已压平，坐标与悬浮提示不显示真实金额。</span></div>
       </div>
       <div class="card">
         <div class="card-head">
@@ -292,7 +304,7 @@ const selectedDayHoldings = computed(() => {
               <span class="strong">{{ b.label }}</span>
               <span class="muted num">{{ b.pct.toFixed(1) }}% · {{ moneyOrHide(b.mv) }}</span>
             </div>
-            <div class="alloc-track"><div class="alloc-fill" :style="{ width: Math.max(1.5, b.pct) + '%', background: b.color }" /></div>
+            <div class="alloc-track"><div class="alloc-fill" :style="{ transform: 'scaleX(' + (Math.max(1.5, b.pct) / 100).toFixed(4) + ')', background: b.color }" /></div>
           </div>
         </div>
         <div v-else class="alloc-empty">
@@ -320,23 +332,26 @@ const selectedDayHoldings = computed(() => {
         <div class="cal-weekdays">
           <span v-for="w in ['一','二','三','四','五','六','日']" :key="w">{{ w }}</span>
         </div>
-        <div class="cal-grid">
-          <template v-for="c in calCells" :key="c.key">
-            <div v-if="c.blank" class="cal-cell cal-blank" />
-            <button
-              v-else
-              type="button"
-              class="cal-cell"
-              :class="[c.cls, { weekend: c.weekend && !c.has, selected: selectedDay === c.date }]"
-              :disabled="!c.has"
-              @click="pickDay(c)"
-            >
-              <span class="cal-day">{{ c.day }}</span>
-              <span v-if="c.has" class="cal-gain num">{{ fmtSigned(c.val, Math.abs(c.val) >= 100 ? 0 : 2) }}</span>
-              <span v-else class="cal-dot">·</span>
-            </button>
-          </template>
-        </div>
+        <transition :name="calDir === 'next' ? 'cal-next' : 'cal-prev'" mode="out-in">
+          <div class="cal-grid" :key="calMonth">
+            <template v-for="c in calCells" :key="c.key">
+              <div v-if="c.blank" class="cal-cell cal-blank" />
+              <button
+                v-else
+                type="button"
+                class="cal-cell"
+                :class="[c.cls, { weekend: c.weekend && !c.has, selected: selectedDay === c.date }]"
+                :disabled="!c.has"
+                @click="pickDay(c)"
+              >
+                <span class="cal-day">{{ c.day }}</span>
+                <span v-if="c.has && hide" class="cal-signal-dot" :class="c.val > 0 ? 'dot-up' : c.val < 0 ? 'dot-down' : 'dot-zero'" />
+                <span v-else-if="c.has" class="cal-gain num">{{ fmtSigned(c.val, Math.abs(c.val) >= 100 ? 0 : 2) }}</span>
+                <span v-else class="cal-dot">·</span>
+              </button>
+            </template>
+          </div>
+        </transition>
         <transition name="fade">
           <div v-if="selectedDay" class="cal-detail-pop">
             <div class="row-between">
@@ -389,6 +404,5 @@ const selectedDayHoldings = computed(() => {
 </template>
 
 <style scoped>
-.expand-enter-active, .expand-leave-active { transition: opacity 180ms var(--ease-out); }
-.expand-enter-from, .expand-leave-to { opacity: 0; }
+.cal-signal-dot { margin-top: 6px; }
 </style>

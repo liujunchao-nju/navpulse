@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useApp } from '../runtime/useApp.js';
+import { useDismissGesture } from '../composables/useDismissGesture.js';
 import TxModal from './modals/TxModal.vue';
 import AddProductModal from './modals/AddProductModal.vue';
 import ConfirmTxModal from './modals/ConfirmTxModal.vue';
@@ -15,6 +16,7 @@ import CompareModal from './modals/CompareModal.vue';
 const app = useApp();
 const type = computed(() => app.state.modal.type);
 const isCompare = computed(() => type.value === 'compare');
+const cardRef = ref(null);
 
 const compMap = {
   tx: TxModal,
@@ -30,17 +32,41 @@ const compMap = {
 };
 const activeComp = computed(() => compMap[type.value] || null);
 
+const isMobileViewport = ref(typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 640px)').matches : false);
+let mqMobile = null;
+function syncMobile(e) { isMobileViewport.value = e && e.matches !== undefined ? e.matches : window.innerWidth <= 640; }
+
+const gestureBlocked = computed(() => {
+  const m = app.state.modal;
+  if (m.busy || m.type === 'danger') return true;
+  if (m.type === 'compare') return false;
+  return false;
+});
+
+function requestClose() {
+  const m = app.state.modal;
+  if (m.busy || m.type === 'danger') return;
+  if (isCompare.value || m.type === 'compare') app.closeCompareView();
+  app.closeModal();
+}
+
+useDismissGesture({
+  target: cardRef,
+  panel: cardRef,
+  handleSelector: '.modal-head, .modal-grabber',
+  busy: gestureBlocked,
+  enabled: isMobileViewport,
+  onClose: requestClose,
+});
+
 function onMaskClick() {
-  if (!app.state.modal.busy) {
-    if (isCompare.value) app.closeCompareView();
-    app.closeModal();
-  }
+  requestClose();
 }
 
 function onKeydown(e) {
   if (e.key !== 'Escape') return;
   if (app.state.modal.type) {
-    if (!app.state.modal.busy) {
+    if (!app.state.modal.busy && app.state.modal.type !== 'danger') {
       e.stopPropagation();
       if (isCompare.value) app.closeCompareView();
       app.closeModal();
@@ -48,15 +74,27 @@ function onKeydown(e) {
   }
 }
 
-watch(type, (nv) => {
+watch(type, (nv, ov) => {
   if (typeof document !== 'undefined') {
     document.body.style.overflow = nv ? 'hidden' : '';
   }
 });
 
-onMounted(() => window.addEventListener('keydown', onKeydown, true));
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown, true);
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mqMobile = window.matchMedia('(max-width: 640px)');
+    if (mqMobile.addEventListener) mqMobile.addEventListener('change', syncMobile);
+    else if (mqMobile.addListener) mqMobile.addListener(syncMobile);
+  }
+});
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true);
+  if (mqMobile) {
+    if (mqMobile.removeEventListener) mqMobile.removeEventListener('change', syncMobile);
+    else if (mqMobile.removeListener) mqMobile.removeListener(syncMobile);
+    mqMobile = null;
+  }
   if (typeof document !== 'undefined') document.body.style.overflow = '';
 });
 </script>
@@ -65,21 +103,11 @@ onBeforeUnmount(() => {
   <teleport to="body">
     <transition name="modal">
       <div v-if="activeComp" class="modal-mask" role="presentation" @click.self="onMaskClick">
-        <div class="modal-card" :class="{ 'modal-wide': isCompare }" role="dialog" aria-modal="true">
+        <div ref="cardRef" class="modal-card" :class="{ 'modal-wide': isCompare }" role="dialog" aria-modal="true">
+          <div class="modal-grabber" aria-hidden="true"><span /></div>
           <component :is="activeComp" :key="type" />
         </div>
       </div>
     </transition>
   </teleport>
 </template>
-
-<style>
-@media (max-width: 640px) {
-  .modal-enter-from .modal-card, .modal-leave-to .modal-card {
-    transform: translateY(100%);
-    opacity: 1;
-  }
-  .modal-enter-active .modal-card { transition: transform 260ms var(--ease-out); }
-  .modal-leave-active .modal-card { transition: transform 200ms cubic-bezier(0.4, 0, 1, 1); }
-}
-</style>

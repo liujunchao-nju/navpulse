@@ -3,6 +3,7 @@ import { ref, computed } from 'vue';
 import { useApp } from '../runtime/useApp.js';
 import AppIcon from '../components/AppIcon.vue';
 import AnimatedMoney from '../components/AnimatedMoney.vue';
+import SegmentedControl from '../components/SegmentedControl.vue';
 import { fmtMoney, fmtNum, sideInfo, txStatusInfo, openStatusInfo, shortMd } from '../components/utils.js';
 
 const app = useApp();
@@ -18,6 +19,14 @@ const tabs = computed(() => [
 
 const hide = computed(() => s.value.hideAmounts);
 function money(v) { return hide.value ? '••••' : '¥' + fmtMoney(v); }
+function pctText(v, withBrackets = false) {
+  if (hide.value) return withBrackets ? '(••••)' : '••••';
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return withBrackets ? '(—)' : '—';
+  const n = Number(v);
+  return (withBrackets ? '(' : '') + (n > 0 ? '+' : '') + n.toFixed(2) + (withBrackets ? '%)' : '%');
+}
+
+const segTabs = computed(() => tabs.value.map((t) => ({ value: t.key, label: t.label, badge: t.count || undefined })));
 
 function isCompared(p) { return app.state.compare.keys.indexOf(p.ref || p.instrument_id) >= 0; }
 function toggleCmpPos(p) { app.toggleCompare(p.ref || p.instrument_id); }
@@ -41,11 +50,7 @@ function posCode(p) { return p.share_code || p.code_label || String(p.ref || p.i
       </button>
     </section>
 
-    <div class="seg ledger-seg" role="tablist">
-      <button v-for="t in tabs" :key="t.key" type="button" role="tab" :aria-selected="tab === t.key" :class="{ active: tab === t.key }" @click="tab = t.key">
-        {{ t.label }}<span v-if="t.count" class="seg-badge">{{ t.count }}</span>
-      </button>
-    </div>
+    <SegmentedControl v-model="tab" class="ledger-seg" :options="segTabs" full aria-label="持仓分类" />
 
     <!-- Current positions -->
     <transition name="fade" mode="out-in">
@@ -87,7 +92,7 @@ function posCode(p) { return p.share_code || p.code_label || String(p.ref || p.i
                   <td class="num-r"><div class="strong num"><AnimatedMoney :value="Number(p.latest_gain || 0)" signed :hide="hide" /></div><div class="muted xs">{{ p.latest_gain_date || p.price_date || '—' }}</div></td>
                   <td class="num-r">
                     <div class="strong num"><AnimatedMoney :value="Number(p.float_pnl || 0)" signed :hide="hide" /></div>
-                    <div class="nowrap small" :class="Number(p.float_pnl) > 0 ? 'up-text' : Number(p.float_pnl) < 0 ? 'down-text' : 'muted'">{{ p.float_pnl_pct !== null && p.float_pnl_pct !== undefined ? (Number(p.float_pnl_pct) > 0 ? '+' : '') + Number(p.float_pnl_pct).toFixed(2) + '%' : '—' }}</div>
+                    <div class="nowrap small" :class="hide ? 'muted' : (Number(p.float_pnl) > 0 ? 'up-text' : Number(p.float_pnl) < 0 ? 'down-text' : 'muted')">{{ pctText(p.float_pnl_pct) }}</div>
                   </td>
                   <td class="num-r"><div class="num strong">{{ p.current_price ? Number(p.current_price).toFixed(4) : '—' }}</div><div class="muted xs">{{ p.price_date || '—' }}</div></td>
                   <td class="ops-col">
@@ -127,7 +132,7 @@ function posCode(p) { return p.share_code || p.code_label || String(p.ref || p.i
                 </div>
                 <div>
                   <div class="muted xs">持有浮盈</div>
-                  <div class="nowrap"><AnimatedMoney :value="Number(p.float_pnl || 0)" signed :hide="hide" /> <span class="xs nowrap" :class="Number(p.float_pnl_pct) > 0 ? 'up-text' : Number(p.float_pnl_pct) < 0 ? 'down-text' : 'muted'">({{ p.float_pnl_pct !== null && p.float_pnl_pct !== undefined ? (Number(p.float_pnl_pct) > 0 ? '+' : '') + Number(p.float_pnl_pct).toFixed(2) : '—' }}%)</span></div>
+                  <div class="nowrap"><AnimatedMoney :value="Number(p.float_pnl || 0)" signed :hide="hide" /> <span class="xs nowrap" :class="hide ? 'muted' : (Number(p.float_pnl_pct) > 0 ? 'up-text' : Number(p.float_pnl_pct) < 0 ? 'down-text' : 'muted')">{{ pctText(p.float_pnl_pct, true) }}</span></div>
                 </div>
                 <div class="text-r">
                   <div class="muted xs">最新净值 / 归属日</div>
@@ -158,7 +163,7 @@ function posCode(p) { return p.share_code || p.code_label || String(p.ref || p.i
                   <span class="badge b-warn">待确认</span>
                 </div>
                 <div class="muted small" style="margin-top:5px">
-                  {{ t.side === 'SELL' ? '卖出' : '买入' }} · 金额 {{ money(t.amount) }}<span v-if="t.shares"> · 份额 {{ fmtNum(t.shares, 2) }}</span> · 下单 {{ t.order_date }}
+                  {{ t.side === 'SELL' ? '卖出' : '买入' }} · 金额 {{ money(t.amount) }}<span v-if="t.shares"> · 份额 {{ hide ? '••••' : fmtNum(t.shares, 2) }}</span> · 下单 {{ t.order_date }}
                 </div>
                 <div class="muted xs" style="margin-top:4px">预计确认日：{{ t.expected_confirm_date || '随产品规则顺延' }} · 平台：{{ t.channel_org || t.account_name || '默认' }}</div>
               </div>
@@ -191,8 +196,8 @@ function posCode(p) { return p.share_code || p.code_label || String(p.ref || p.i
                   </td>
                   <td><div class="strong tx-prod-cell">{{ t.instrument_name }}</div><div class="muted xs">{{ t.channel_org || t.account_name || '' }}<span v-if="t.note"> · {{ t.note }}</span></div></td>
                   <td class="num-r num nowrap">{{ money(t.amount) }}</td>
-                  <td class="num-r num nowrap"><div>{{ t.shares ? fmtNum(t.shares, 2) : '—' }}</div><div class="muted xs">{{ t.nav ? Number(t.nav).toFixed(4) : '' }}</div></td>
-                  <td class="num-r num nowrap">{{ t.fee ? fmtMoney(t.fee) : '0.00' }}</td>
+                  <td class="num-r num nowrap"><div>{{ t.shares ? (hide ? '••••' : fmtNum(t.shares, 2)) : '—' }}</div><div class="muted xs">{{ t.nav ? Number(t.nav).toFixed(4) : '' }}</div></td>
+                  <td class="num-r num nowrap">{{ hide ? '••••' : (t.fee ? fmtMoney(t.fee) : '0.00') }}</td>
                   <td class="nowrap small"><div>申 {{ t.order_date || '—' }}</div><div class="muted xs" v-if="t.confirm_date">确 {{ t.confirm_date }}</div></td>
                   <td><button type="button" class="btn btn-xs btn-ghost danger-text" :disabled="t.status === 'cancelled'" @click="app.deleteTx(t.id)">删除</button></td>
                 </tr>

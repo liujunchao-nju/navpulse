@@ -14,7 +14,7 @@
   --surface-hover: rgba(0, 0, 0, 0.032);
   --text: #1D1D1F;
   --text-secondary: #5F6368;
-  --text-tertiary: #8E8E93;
+  --text-tertiary: #6E6E73;
   --border: rgba(0, 0, 0, 0.07);
   --border-strong: rgba(0, 0, 0, 0.13);
 
@@ -36,6 +36,7 @@
   --warn: #8F5B00;
   --warn-soft: rgba(217, 138, 11, 0.14);
   --risk: #C8372D;
+  --risk-btn: #C8372D;
   --risk-soft: rgba(200, 55, 45, 0.1);
   --blue: #2C4B75;
   --blue-soft: rgba(44, 75, 117, 0.1);
@@ -82,6 +83,7 @@ html[data-theme="dark"] {
   --warn: #F0B456;
   --warn-soft: rgba(232, 162, 58, 0.16);
   --risk: #EB6A5E;
+  --risk-btn: #C93B31;
   --risk-soft: rgba(235, 106, 94, 0.15);
   --blue: #8AB8F5;
   --blue-soft: rgba(138, 184, 245, 0.14);
@@ -155,7 +157,7 @@ html[data-theme="dark"] .btn-primary { color: #FFFFFF; }
 .btn-soft { background: var(--primary-soft); color: var(--accent); }
 .btn-ghost { background: transparent; border-color: var(--border-strong); color: var(--text); }
 .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); }
-.btn-danger { background: var(--risk); color: #FFFFFF; }
+.btn-danger { background: var(--risk-btn); color: #FFFFFF; }
 .btn-sm { height: 32px; padding: 0 11px; font-size: 12.5px; border-radius: 9px; }
 .btn-xs { height: 28px; padding: 0 9px; font-size: 12px; border-radius: 8px; }
 .active-cmp { border-color: var(--accent); }

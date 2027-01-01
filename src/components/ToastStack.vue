@@ -28,8 +28,13 @@ const app = useApp();
 </template>
 
 <style scoped>
-.toast-enter-active, .toast-leave-active { transition: all 220ms var(--ease-out); }
+.toast-enter-active { transition: opacity 200ms var(--ease-out), transform 220ms var(--ease-out); }
+.toast-leave-active { transition: opacity 160ms var(--ease-exit, var(--ease-out)), transform 170ms var(--ease-in-out); }
 .toast-enter-from { opacity: 0; transform: translateY(10px) scale(0.98); }
 .toast-leave-to { opacity: 0; transform: translateY(-6px) scale(0.98); }
 .toast-move { transition: transform 220ms var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .toast-enter-active, .toast-leave-active, .toast-move { transition: opacity 0.001ms; }
+  .toast-enter-from, .toast-leave-to { transform: none; }
+}
 </style>
