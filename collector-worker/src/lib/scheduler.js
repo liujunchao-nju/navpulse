@@ -60,7 +60,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
     // Keyset cursor over funds cross_section (2000-friendly LIMIT, no OFFSET).
     const cursorRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:fund_val_catalog').first();
     const lastKey = (cursorRow && cursorRow.v) || '';
-    const limitCodes = isHighFreq ? 400 : 600; // 2-3 batches of 200 codes per 20-min round
+    const limitCodes = isHighFreq ? 250 : 350; // 控制账户级 D1 每日写行数，给多端同步留足余量
     const catRes = await db.prepare(
       'SELECT provider_key, code FROM col_cross_section WHERE group_name = ? AND provider_key > ? ORDER BY provider_key ASC LIMIT ?',
     ).bind('funds', lastKey, limitCodes).all();

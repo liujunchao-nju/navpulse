@@ -17,6 +17,15 @@ export async function runPump(env, options = {}) {
   const wallStart = Date.now();
   const maxWallMs = options.maxWallMs || 40000;
 
+  // 账户级 D1 写配额耗尽时暂停采集直到 UTC 零点，把剩余写入额度让给多端账本同步
+  const kv = env.SHARDS_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const until = Number(await kv.get('collector:d1_cooldown_until') || 0);
+      if (until > Date.now()) return { skipped: 'd1_cooldown', until, jobsRun: 0 };
+    } catch (_e) {}
+  }
+
   let sleepAccMs = 0;
   const userSleep = options.sleepImpl || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const sleepImpl = async (ms) => { sleepAccMs += Math.max(0, ms); return userSleep(ms); };
@@ -125,6 +134,19 @@ export async function runPump(env, options = {}) {
           stats.jobsRun++;
           break;
         }
+        const errMsg = String(e && e.message ? e.message : e);
+        if (/daily row write limit|7500/i.test(errMsg)) {
+          // D1 账户写配额触顶：冷却到 UTC 零点，不重试、不累加 attempts，把写入让给同步
+          if (kv && typeof kv.put === 'function') {
+            const nextUtcMidnight = Math.ceil(Date.now() / 86400000) * 86400000;
+            try { await kv.put('collector:d1_cooldown_until', String(nextUtcMidnight), { expirationTtl: 86400 }); } catch (_e) {}
+          }
+          await db.prepare('UPDATE col_jobs SET lease_until = 0, updated_at = ? WHERE id = ? AND lease_until = ?')
+            .bind(new Date(nowFn()).toISOString(), sel.id, leaseExp).run();
+          stats.d1Cooldown = true;
+          stats.jobsRun++;
+          break;
+        }
         stats.jobsRun++;
         const msg = String(e && e.message ? e.message : e).slice(0, 180);
         if (e instanceof WafCircuitError || (e && e.circuit)) {
@@ -174,7 +196,7 @@ export async function runPump(env, options = {}) {
   }
   stats.wallMs = Date.now() - wallStart;
   stats.approxCpuMs = Math.round(stats.approxCpuMs * 100) / 100;
-  await kvSetJson(db, 'last_pump_stats', stats);
-  await kvSet(db, 'last_run_at', new Date(nowMs).toISOString());
+  try { await kvSetJson(db, 'last_pump_stats', stats); } catch (_e) {}
+  try { await kvSet(db, 'last_run_at', new Date(nowMs).toISOString()); } catch (_e) {}
   return { ...stats, sched: schedSummary };
 }

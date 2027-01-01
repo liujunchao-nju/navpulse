@@ -49,6 +49,32 @@ test('runPump defers budget-hit jobs cleanly at loop boundary (lease released, a
   assert.ok(remaining >= 24, `deferred jobs must remain unpenalized, remaining=${remaining}`);
 });
 
+test('D1 daily row write limit triggers collector cooldown until UTC midnight, yielding writes to sync', async () => {
+  const db = createD1Shim();
+  const kvMap = new Map();
+  const kv = {
+    async get(k) { return kvMap.has(k) ? kvMap.get(k) : null; },
+    async put(k, v) { kvMap.set(k, String(v)); },
+  };
+  const origBatch = db.batch.bind(db);
+  db.batch = async () => { throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit [code: 7500]"); };
+  const t0 = Date.now();
+  await db.prepare('INSERT INTO col_jobs(id, domain, kind, payload, priority, next_run_at, lease_until, attempts) VALUES(?,?,?,?,?,?,?,?)')
+    .bind('fund_em:fund_val_batch:limit', 'fund_em', 'fund_val_batch', JSON.stringify({ codes: ['000001'] }), 10, t0 - 1000, 0, 0).run();
+  const env = { SYNC_DB: db, SHARDS_KV: kv };
+  const res = await runPump(env, {
+    doSchedule: false, nowMs: t0, maxWallMs: 15000, maxJobsPerDomain: 2,
+    sleepImpl: async () => {},
+    fetchImpl: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+  });
+  assert.equal(res.d1Cooldown, true, 'D1 write limit should trigger cooldown');
+  assert.ok(Number(kvMap.get('collector:d1_cooldown_until')) > Date.now(), 'cooldown until next UTC midnight');
+  db.batch = origBatch;
+  const next = await runPump(env, { doSchedule: false, nowMs: t0 });
+  assert.equal(next.skipped, 'd1_cooldown', 'subsequent pumps skip all collection during cooldown');
+  assert.equal(next.jobsRun, 0);
+});
+
 test('mid-job subrequest budget exception releases lease and preserves attempts=0 for next pump retry', async () => {
   const db = createD1Shim();
   const t0 = Date.now();
