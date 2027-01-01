@@ -41,10 +41,12 @@ class RateLimiter:
         with self._lock:
             now = time.monotonic()
             target = self._next_ok.get(host, 0.0)
-            sleep_s = max(0.0, target - now)
-            self._next_ok[host] = max(now, target) + min_interval
+            slot = max(now, target)
+            sleep_s = slot - now
+            self._next_ok[host] = slot + min_interval
         if sleep_s > 0:
-            time.sleep(min(sleep_s, 5.0))
+            # 完整睡满预约间隔，严禁截断导致实际间隔小于 min_interval
+            time.sleep(sleep_s)
 
 
 _limiter = RateLimiter()
@@ -77,6 +79,19 @@ def _client(allow_redirects: bool = True, legacy_tls: bool = False) -> httpx.Cli
         max_redirects=5,
         **kwargs,
     )
+
+_POOL_LOCK = threading.Lock()
+_CLIENT_POOL: dict[tuple[bool, bool], httpx.Client] = {}
+
+
+def _pooled_client(allow_redirects: bool = True, legacy_tls: bool = False) -> httpx.Client:
+    key = (bool(allow_redirects), bool(legacy_tls))
+    with _POOL_LOCK:
+        c = _CLIENT_POOL.get(key)
+        if c is None or c.is_closed:
+            c = _client(allow_redirects=allow_redirects, legacy_tls=legacy_tls)
+            _CLIENT_POOL[key] = c
+        return c
 
 
 def archive_raw(text: str, provider_tag: str) -> tuple[str, str]:
@@ -118,7 +133,8 @@ def request_text(
     last_err: Exception | None = None
 
     legacy_tls = host.endswith(_LEGACY_TLS_SUFFIXES)
-    with _client(allow_redirects=allow_redirects, legacy_tls=legacy_tls) as client:
+    client = _pooled_client(allow_redirects=allow_redirects, legacy_tls=legacy_tls)
+    if True:
         for attempt in range(retries + 1):
             _limiter.wait(host, interval)
             t0 = time.perf_counter()

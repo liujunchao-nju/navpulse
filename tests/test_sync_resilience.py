@@ -27,7 +27,7 @@ def test_partial_gztime_never_breaks_official_nav(monkeypatch):
         "fund_code": "110022", "name": "易方达消费行业股票A", "nav": 3.157, "nav_date": "2026-12-31",
         "est_nav": 3.162, "est_change_pct": 0.15, "est_time": "2026-12-",  # 残缺异常字符串
     }], {}))
-    monkeypatch.setattr(em, "fetch_fund_lsjz", lambda code, page_size=20: {
+    monkeypatch.setattr(em, "fetch_fund_lsjz", lambda code, page_size=20, page=1: {
         "sy_type": "单位净值", "is_income": False,
         "nav_rows": [{"date": "2026-12-31", "unit_nav": 3.157, "acc_nav": 3.157, "change_pct": 0.19}],
         "income_rows": [], "meta": {}, "total": 1,

@@ -58,7 +58,33 @@ def sync_funds_batch(db: Session, codes: list[str], pages: int = 1, watch: bool 
     for code in cleaned:
         t0 = time.perf_counter()
         try:
-            data = em.fetch_fund_lsjz(code, page_size=min(50, 20 * max(1, pages)))
+            merged_nav: dict[str, dict] = {}
+            merged_inc: dict[str, dict] = {}
+            meta_info = {}
+            total_cnt = 0
+            sy_type = ""
+            is_inc_first = False
+            for pg in range(1, max(1, int(pages or 1)) + 1):
+                part = em.fetch_fund_lsjz(code, page_size=20, page=pg)
+                meta_info = part.get("meta") or meta_info
+                total_cnt = max(total_cnt, int(part.get("total") or 0))
+                if not sy_type:
+                    sy_type = part.get("sy_type") or ""
+                    is_inc_first = bool(part.get("is_income"))
+                for r in part.get("nav_rows") or []:
+                    if r.get("date"):
+                        merged_nav[r["date"]] = r
+                for r in part.get("income_rows") or []:
+                    if r.get("date"):
+                        merged_inc[r["date"]] = r
+                if len(part.get("nav_rows") or []) + len(part.get("income_rows") or []) == 0:
+                    break
+            data = {
+                "sy_type": sy_type, "is_income": is_inc_first,
+                "nav_rows": [merged_nav[k] for k in sorted(merged_nav.keys())],
+                "income_rows": [merged_inc[k] for k in sorted(merged_inc.keys())],
+                "meta": meta_info, "total": total_cnt,
+            }
             is_inc = data["is_income"]
             at = "money_fund" if is_inc else "fund"
             if asset_type_hint in ("fund", "money_fund") and not is_inc:
