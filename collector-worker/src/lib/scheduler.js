@@ -157,6 +157,16 @@ export async function ensurePeriodicJobs(db, nowMs) {
     if (rows.length) kvWrites.push(['cursor:ccb_quote_refresh', rows[rows.length - 1].provider_key]);
   }
 
+  // 2.2.1 建行在售全量历史曲线回填轮转（建行为主）：每 10 分钟 40 只，静态 txt 直连约 1.3 请求/只，
+  // 泵预算截断时顺延不记失败；完成后每天一轮回转即增量维护。约 2~3 小时覆盖全部在售品。
+  if (gate('ccb_curve_backfill', 10 * 60 * 1000)) {
+    const rows = await rotatingOpenKeys(db, 'ccb', 'cursor:ccb_curve_backfill', 40, kvWrites);
+    for (const pk of rows) {
+      const code = pk.slice(pk.indexOf(':') + 1);
+      if (code) newJobs.push(simpleJob('ccb', 'ccb_curve', `bf_${code}`, { code, full: true }, 33, nowMs));
+    }
+  }
+
   // 3. CMB finprod cross-section: open status='1' every 60 min; full status='0' cursor in low-peak hours.
   if (gate('cmb_open', 60 * 60 * 1000)) {
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:cmb_open_page').first();
@@ -217,6 +227,14 @@ export async function ensurePeriodicJobs(db, nowMs) {
     }
     if (rows.length) kvWrites.push(['cursor:icbc_quote_refresh', rows[rows.length - 1].provider_key]);
   }
+  // 4.1.1 工行在售全量历史曲线回填轮转（建行之后的第二优先）：每 10 分钟 30 只，约 3~4 小时覆盖全部在售品
+  if (gate('icbc_curve_backfill', 10 * 60 * 1000)) {
+    const rows = await rotatingOpenKeys(db, 'icbc', 'cursor:icbc_curve_backfill', 30, kvWrites);
+    for (const pk of rows) {
+      const code = pk.slice(pk.indexOf(':') + 1);
+      if (code) newJobs.push(simpleJob('icbc', 'icbc_nav', `bf_${code}`, { code, pageSize: 300 }, 33, nowMs));
+    }
+  }
   if (m >= 30 && m < 7 * 60 && gate('icbc_tail', 20 * 60 * 1000)) {
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_curve_tail').first();
     let lastKey = (cRow && cRow.v) || '';
@@ -272,4 +290,22 @@ export async function ensurePeriodicJobs(db, nowMs) {
   if (newJobs.length) await enqueueJobs(db, newJobs, nowMs);
   if (kvWrites.length) await kvSetBatch(db, kvWrites);
   return { bootstrapQueued, synQueued: syn.queued, enqueued: newJobs.length, isHighFreq, isIdleWindow };
+}
+
+// 在售池轮转游标：按 provider_key 顺序取 limit 只 open 产品，取到尾部自动回绕到开头。
+async function rotatingOpenKeys(db, group, cursorKey, limit, kvWrites) {
+  const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind(cursorKey).first();
+  const lastKey = (cRow && cRow.v) || '';
+  const baseSql = "SELECT provider_key FROM col_cross_section WHERE group_name = ? AND json_extract(item_json,'$[10]')='open'";
+  const q = lastKey
+    ? await db.prepare(baseSql + ' AND provider_key > ? ORDER BY provider_key ASC LIMIT ?').bind(group, lastKey, limit).all()
+    : await db.prepare(baseSql + ' ORDER BY provider_key ASC LIMIT ?').bind(group, limit).all();
+  let rows = (q && q.results) || [];
+  if (!rows.length && lastKey) {
+    const q2 = await db.prepare(baseSql + ' ORDER BY provider_key ASC LIMIT ?').bind(group, limit).all();
+    rows = q2.results || [];
+  }
+  const keys = rows.map((r) => String(r.provider_key || '')).filter(Boolean);
+  if (keys.length && kvWrites) kvWrites.push([cursorKey, keys[keys.length - 1]]);
+  return keys;
 }
