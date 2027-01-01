@@ -17,3 +17,6 @@ artifacts/
 *.genie
 data/*.bak
 data/*.db.bak
+
+# wrangler 本地部署缓存（不含密钥，但不应入库）
+.wrangler/
