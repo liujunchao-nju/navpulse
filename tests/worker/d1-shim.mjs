@@ -149,5 +149,11 @@ export function createMockKV(initial = {}) {
     async delete(key) {
       map.delete(key);
     },
+    async list(opts = {}) {
+      const prefix = String(opts.prefix || '');
+      const limit = Number(opts.limit || 1000);
+      const keys = Array.from(map.keys()).filter((k) => k.startsWith(prefix)).slice(0, limit).map((name) => ({ name }));
+      return { keys, list_complete: keys.length < limit };
+    },
   };
 }

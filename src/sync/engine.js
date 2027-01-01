@@ -266,7 +266,7 @@ export function createSyncEngine(config) {
     const kShadow = 'sync_shadow' + kvSuffix;
     const kLastHlc = 'sync_last_hlc' + kvSuffix;
     const nowMs = typeof o.nowMs === 'number' ? o.nowMs : nowImpl();
-    let pulled = 0, pushed = 0, conflicts = [];
+    let pulled = 0, pushed = 0, conflicts = [], kvDeferredCount = 0;
     const lastSeqBefore = Number((await readScopedKv(storage, 'sync_last_seq', kvSuffix)) || 0);
     emit({ syncing: true, error: null, errorMessage: null });
 
@@ -435,10 +435,11 @@ export function createSyncEngine(config) {
           if (o.onStatus) { try { o.onStatus(st); } catch (e) {} }
           return { ok: false, pulled, pushed, conflicts, error: msg, status: st };
         }
-        await postResp.json().catch(() => ({}));
+        const postBody = await postResp.json().catch(() => ({}));
         const ids = chunk.map((op) => op.op_id);
         await storage.ackOutbox(ids);
         pushed += ids.length;
+        if (postBody && postBody.kv_deferred) kvDeferredCount += ids.length;
       }
 
       const remainCount = (await storage.getOutbox()).length;
@@ -447,9 +448,10 @@ export function createSyncEngine(config) {
         ok: true, authorized: true, unauthorized: false, syncing: false,
         last_seq: nextLocalLastSeq, last_sync_at: new Date(nowMs).toISOString(),
         error: null, errorMessage: null, pending_count: remainCount,
+        kv_deferred: kvDeferredCount > 0,
       });
       if (o.onStatus) { try { o.onStatus(okSt); } catch (e) {} }
-      return { ok: true, pulled, pushed, conflicts, status: okSt };
+      return { ok: true, pulled, pushed, conflicts, kv_deferred: kvDeferredCount > 0, status: okSt };
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
       const remain = typeof storage.getOutbox === 'function' ? (await storage.getOutbox()).length : 0;

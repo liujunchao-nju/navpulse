@@ -19,6 +19,11 @@ export function optionsResponse() {
   return new Response(null, { status: 204, headers: Object.assign({}, CORS_HEADERS) });
 }
 
+// 同步账本走独立 D1 库（OPS_DB），与采集库隔离，避免采集耗尽免费档 10 万行/天写配额时拖垮同步；
+// 未绑定 OPS_DB 的旧部署或单测自动回退 SYNC_DB。
+export const opsDb = (env) => (env && env.OPS_DB) || (env && env.SYNC_DB);
+const KV_SYNC_PREFIX = 'synq:';
+
 const ALLOWED_ENTITY_TYPES = new Set([
   'tx', 'account', 'instrument_extra', 'balance', 'rule', 'quota', 'watchlist', 'kv_field',
 ]);
@@ -103,7 +108,7 @@ async function authenticateDevice(request, env, vaultId) {
   const token = extractToken(request);
   if (!token || token.length > 512) return null;
   const tokenHash = await sha256Hex(token);
-  const row = await env.SYNC_DB.prepare(
+  const row = await opsDb(env).prepare(
     'SELECT vault_id, device_id, token_hash, revoked FROM syn_devices WHERE vault_id = ? AND token_hash = ? AND revoked = 0 LIMIT 1'
   ).bind(vaultId, tokenHash).first();
   return row || null;
@@ -151,7 +156,7 @@ function validateCodeEntry(item) {
 }
 
 async function bumpRateLimit(env, bucket, windowStart, increment) {
-  const res = await env.SYNC_DB.prepare(
+  const res = await opsDb(env).prepare(
     'INSERT INTO syn_rate_limits (bucket, count, window_start) VALUES (?, ?, ?) ' +
     'ON CONFLICT(bucket) DO UPDATE SET count = syn_rate_limits.count + excluded.count, window_start = excluded.window_start ' +
     'RETURNING count'
@@ -164,7 +169,7 @@ async function maybeCleanupRateLimits(env, nowWindowStartSec) {
   try {
     const r = crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
     if (r < 0.01) {
-      await env.SYNC_DB.prepare('DELETE FROM syn_rate_limits WHERE window_start < ?').bind(nowWindowStartSec - 86400).run();
+      await opsDb(env).prepare('DELETE FROM syn_rate_limits WHERE window_start < ?').bind(nowWindowStartSec - 86400).run();
     }
   } catch (_e) {
     // 懒清理尽力而为，不影响主流程
@@ -195,9 +200,9 @@ async function handleCreateVault(request, env) {
   const nowIso = new Date().toISOString();
 
   try {
-    await env.SYNC_DB.batch([
-      env.SYNC_DB.prepare('INSERT INTO syn_vaults (vault_id, created_at) VALUES (?, ?)').bind(vaultId, nowIso),
-      env.SYNC_DB.prepare(
+    await opsDb(env).batch([
+      opsDb(env).prepare('INSERT INTO syn_vaults (vault_id, created_at) VALUES (?, ?)').bind(vaultId, nowIso),
+      opsDb(env).prepare(
         'INSERT INTO syn_devices (vault_id, device_id, token_hash, label, revoked, created_at) VALUES (?, ?, ?, ?, 0, ?)'
       ).bind(vaultId, deviceId, tokenHash, label, nowIso),
     ]);
@@ -218,7 +223,7 @@ async function handlePairDevice(request, env, vaultId) {
   const deviceToken = randomBase64Url(32);
   const tokenHash = await sha256Hex(deviceToken);
   const nowIso = new Date().toISOString();
-  await env.SYNC_DB.prepare(
+  await opsDb(env).prepare(
     'INSERT INTO syn_devices (vault_id, device_id, token_hash, label, revoked, created_at) VALUES (?, ?, ?, ?, 0, ?)'
   ).bind(vaultId, deviceId, tokenHash, label, nowIso).run();
   return jsonResponse({ device_id: deviceId, device_token: deviceToken, device_label: label }, 200);
@@ -226,7 +231,7 @@ async function handlePairDevice(request, env, vaultId) {
 
 async function handleRevokeDevice(env, vaultId, targetDeviceId) {
   // 单条条件 UPDATE 在 SQLite/D1 内原子完成：仅当吊销后仍至少剩 1 个未吊销设备时才更新，杜绝并发双双自锁
-  const res = await env.SYNC_DB.prepare(
+  const res = await opsDb(env).prepare(
     'UPDATE syn_devices SET revoked = 1 WHERE vault_id = ? AND device_id = ? AND revoked = 0 ' +
     'AND (SELECT COUNT(*) FROM syn_devices WHERE vault_id = ? AND revoked = 0) > 1'
   ).bind(vaultId, targetDeviceId, vaultId).run();
@@ -234,7 +239,7 @@ async function handleRevokeDevice(env, vaultId, targetDeviceId) {
   const changes = Number((res && res.meta && res.meta.changes) || 0);
   if (changes === 1) return jsonResponse({ ok: true }, 200);
 
-  const target = await env.SYNC_DB.prepare(
+  const target = await opsDb(env).prepare(
     'SELECT device_id, revoked FROM syn_devices WHERE vault_id = ? AND device_id = ? LIMIT 1'
   ).bind(vaultId, targetDeviceId).first();
   if (!target) return jsonResponse({ error: 'device_not_found', message: '目标设备不存在' }, 404);
@@ -243,11 +248,23 @@ async function handleRevokeDevice(env, vaultId, targetDeviceId) {
 }
 
 async function handleHead(env, vaultId) {
-  const row = await env.SYNC_DB.prepare(
+  const row = await opsDb(env).prepare(
     'SELECT COALESCE(MAX(seq), 0) AS latest_seq, MAX(created_at) AS updated_at FROM syn_ops WHERE vault_id = ?'
   ).bind(vaultId).first();
+  let maxKv = 0;
+  const kv = env.SHARDS_KV;
+  if (kv && typeof kv.list === 'function') {
+    try {
+      const listed = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
+      for (const k of (listed.keys || [])) {
+        const raw = await kv.get(k.name);
+        if (!raw) continue;
+        try { maxKv = Math.max(maxKv, Number(JSON.parse(raw).seq) || 0); } catch (_e) {}
+      }
+    } catch (_e) {}
+  }
   return jsonResponse({
-    latest_seq: Number((row && row.latest_seq) || 0),
+    latest_seq: Math.max(Number((row && row.latest_seq) || 0), maxKv),
     updated_at: (row && row.updated_at) || null,
   }, 200);
 }
@@ -274,17 +291,33 @@ async function handleGetOps(url, env, vaultId) {
     limit = Math.min(Number(rawLimit), 500);
   }
 
-  const listRes = await env.SYNC_DB.prepare(
+  const listRes = await opsDb(env).prepare(
     'SELECT seq, op_id, device_id, entity_type, entity_id, kind, hlc, payload_enc FROM syn_ops ' +
     'WHERE vault_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
   ).bind(vaultId, sinceSeq, limit + 1).all();
-  const headRow = await env.SYNC_DB.prepare(
+  const headRow = await opsDb(env).prepare(
     'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?'
   ).bind(vaultId).first();
 
-  const rows = Array.isArray(listRes.results) ? listRes.results : [];
-  const hasMore = rows.length > limit;
-  const ops = (hasMore ? rows.slice(0, limit) : rows).map((r) => ({
+  const d1Rows = Array.isArray(listRes.results) ? listRes.results : [];
+  const kv = env.SHARDS_KV;
+  const kvRows = [];
+  if (kv && typeof kv.list === 'function') {
+    try {
+      const listed = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
+      for (const k of (listed.keys || [])) {
+        const raw = await kv.get(k.name);
+        if (!raw) continue;
+        try {
+          const op = JSON.parse(raw);
+          if (Number(op.seq) > sinceSeq) kvRows.push(op);
+        } catch (_e) {}
+      }
+    } catch (_e) {}
+  }
+  const merged = d1Rows.concat(kvRows).sort((a, b) => Number(a.seq) - Number(b.seq));
+  const hasMore = merged.length > limit;
+  const ops = (hasMore ? merged.slice(0, limit) : merged).map((r) => ({
     seq: Number(r.seq),
     op_id: r.op_id,
     device_id: r.device_id,
@@ -294,11 +327,56 @@ async function handleGetOps(url, env, vaultId) {
     hlc: r.hlc,
     payload_enc: r.payload_enc,
   }));
+  const maxKvSeq = kvRows.reduce((m, r) => Math.max(m, Number(r.seq) || 0), 0);
   return jsonResponse({
     ops,
-    latest_seq: Number((headRow && headRow.latest_seq) || 0),
+    latest_seq: Math.max(Number((headRow && headRow.latest_seq) || 0), maxKvSeq),
     has_more: hasMore,
   }, 200);
+}
+
+// D1 写配额耗尽时的应急队列：KV 免费 1000 写/天独立于 D1，且带 16h TTL。
+// 解冻后由下一次 POST 自动回写 D1 并删除 KV 键，保证最终回归单一 D1 事务序列。
+async function flushKvOpsToD1(env, vaultId) {
+  const kv = env.SHARDS_KV;
+  if (!kv || typeof kv.list !== 'function') return;
+  const listed = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
+  const keys = (listed.keys || []).map((k) => k.name);
+  if (!keys.length) return;
+  const pending = [];
+  for (const key of keys) {
+    try {
+      const raw = await kv.get(key);
+      if (raw) pending.push(JSON.parse(raw));
+    } catch (_e) {}
+  }
+  pending.sort((a, b) => Number(a.seq) - Number(b.seq));
+  if (!pending.length) return;
+  await opsDb(env).batch(pending.map((op) => opsDb(env).prepare(
+    'INSERT INTO syn_ops (vault_id, seq, op_id, device_id, entity_type, entity_id, kind, hlc, payload_enc, created_at) ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM syn_ops WHERE vault_id = ? AND op_id = ?)'
+  ).bind(vaultId, op.seq, op.op_id, op.device_id, op.entity_type, op.entity_id, op.kind, op.hlc, op.payload_enc, op.created_at, vaultId, op.op_id)));
+  for (const key of keys) await kv.delete(key);
+}
+
+async function writeKvOps(env, vaultId, ops, deviceId) {
+  const kv = env.SHARDS_KV;
+  if (!kv || typeof kv.put !== 'function') return null;
+  const base = Date.now() * 1000;
+  const nowIso = new Date().toISOString();
+  const ids = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    const key = KV_SYNC_PREFIX + vaultId + ':' + op.op_id;
+    const val = {
+      seq: Math.max(1000000000000, base + i), op_id: op.op_id, device_id: deviceId,
+      entity_type: op.entity_type, entity_id: op.entity_id, kind: op.kind,
+      hlc: op.hlc, payload_enc: op.payload_enc, created_at: nowIso,
+    };
+    await kv.put(key, JSON.stringify(val), { expirationTtl: 16 * 3600 });
+    ids.push(op.op_id);
+  }
+  return { ids, latest_seq: Math.max(1000000000000, base + ops.length - 1) };
 }
 
 async function handlePostOps(request, env, vaultId, deviceId) {
@@ -317,18 +395,21 @@ async function handlePostOps(request, env, vaultId, deviceId) {
     }
   }
 
+  // D1 恢复写入时先把 KV 应急队列回写并清理
+  try { await flushKvOpsToD1(env, vaultId); } catch (_e) {}
+
   // 每条 INSERT 在 D1 batch 事务内顺序执行：按当时 MAX(seq)+1 分配 vault 内序号；
   // op_id 重复时 ON CONFLICT DO NOTHING 不插入也不改变 MAX(seq)，因此无空洞、无 UNIQUE 冲突。
   const buildStatements = () => {
     const nowIso = new Date().toISOString();
-    const stmts = ops.map((op) => env.SYNC_DB
+    const stmts = ops.map((op) => opsDb(env)
       .prepare(
         'INSERT INTO syn_ops (vault_id, seq, op_id, device_id, entity_type, entity_id, kind, hlc, payload_enc, created_at) ' +
         'SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ? FROM syn_ops WHERE vault_id = ? ' +
         'ON CONFLICT(vault_id, op_id) DO NOTHING'
       )
       .bind(vaultId, op.op_id, deviceId, op.entity_type, op.entity_id, op.kind, op.hlc, op.payload_enc, nowIso, vaultId));
-    stmts.push(env.SYNC_DB.prepare('SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?').bind(vaultId));
+    stmts.push(opsDb(env).prepare('SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?').bind(vaultId));
     return stmts;
   };
 
@@ -336,7 +417,7 @@ async function handlePostOps(request, env, vaultId, deviceId) {
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      results = await env.SYNC_DB.batch(buildStatements());
+      results = await opsDb(env).batch(buildStatements());
       lastErr = null;
       break;
     } catch (err) {
@@ -348,7 +429,20 @@ async function handlePostOps(request, env, vaultId, deviceId) {
     }
   }
   if (!results) {
-    return jsonResponse({ error: 'batch_failed', message: '批量写入失败，事务已回滚，请重试' }, 500);
+    const msg = String((lastErr && lastErr.message) || lastErr || '');
+    const isWriteLimit = /daily row write limit|7500/i.test(msg);
+    if (isWriteLimit) {
+      const kvRes = await writeKvOps(env, vaultId, ops, deviceId);
+      if (kvRes) {
+        return jsonResponse({
+          ok: true, accepted: ops.length, duplicated: 0, latest_seq: kvRes.latest_seq,
+          kv_deferred: true, kv_op_ids: kvRes.ids,
+          message: '云端 D1 当日写入配额已满，本批已安全暂存到应急队列，同步与多端合并继续可用',
+        }, 200);
+      }
+      return jsonResponse({ error: 'd1_write_limit', message: '云端当日写入配额已满，本批已保留待重试（北京时间早 8 点自动恢复）' }, 503);
+    }
+    return jsonResponse({ error: 'batch_failed', message: '批量写入失败，事务已回滚，请重试：' + msg.slice(0, 200) }, 500);
   }
 
   let accepted = 0;
@@ -364,7 +458,7 @@ async function handlePostOps(request, env, vaultId, deviceId) {
 }
 
 async function handleGetCheckpoint(env, vaultId) {
-  const row = await env.SYNC_DB.prepare(
+  const row = await opsDb(env).prepare(
     'SELECT upto_seq, payload_enc, updated_at FROM syn_checkpoints WHERE vault_id = ? LIMIT 1'
   ).bind(vaultId).first();
   if (!row) return jsonResponse({ upto_seq: 0, payload_enc: null, updated_at: null }, 200);
@@ -396,7 +490,7 @@ async function handlePutCheckpoint(request, env, vaultId) {
   }
 
   const nowIso = new Date().toISOString();
-  await env.SYNC_DB.prepare(
+  await opsDb(env).prepare(
     'INSERT INTO syn_checkpoints (vault_id, upto_seq, payload_enc, updated_at) VALUES (?, ?, ?, ?) ' +
     'ON CONFLICT(vault_id) DO UPDATE SET upto_seq = excluded.upto_seq, payload_enc = excluded.payload_enc, updated_at = excluded.updated_at'
   ).bind(vaultId, body.upto_seq, body.payload_enc, nowIso).run();
@@ -518,14 +612,14 @@ export async function handleV2Api(request, env) {
 
   if (!isSubscribePath && !isV2Path) return null;
 
-  if (!env || !env.SYNC_DB) {
+  if (!env || !opsDb(env)) {
     if (isV2Path) {
       return jsonResponse({ error: 'db_not_bound', message: 'Pages 项目未绑定 D1 数据库 SYNC_DB' }, 503);
     }
   }
 
   if (isSubscribePath) {
-    if (!env.SYNC_DB) return jsonResponse({ error: 'db_not_bound', message: 'Pages 项目未绑定 D1 数据库 SYNC_DB' }, 503);
+    if (!opsDb(env)) return jsonResponse({ error: 'db_not_bound', message: 'Pages 项目未绑定 D1 数据库 SYNC_DB' }, 503);
     if (pathname === '/api/subscribe-code') return request.method === 'POST' ? handleSubscribeCode(request, env) : methodNotAllowed();
     if (pathname === '/api/subscribe-queue') return request.method === 'GET' ? handleGetSubscribeQueue(url, env) : methodNotAllowed();
     if (pathname === '/api/subscribe-queue/ack') return request.method === 'POST' ? handleAckSubscribeQueue(request, env) : methodNotAllowed();

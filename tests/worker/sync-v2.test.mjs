@@ -442,6 +442,64 @@ test('POST /v2/vaults 每 IP 每分钟限速 ≤5 与 wrangler 配置断言', as
   assert.match(toml, /binding\s*=\s*"SYNC_DB"/);
   assert.match(toml, /database_name\s*=\s*"navpulse-sync-v2"/);
   assert.match(toml, /f8a24e26-7590-42bb-b265-814b2c56e93e/);
+  assert.match(toml, /binding\s*=\s*"OPS_DB"/);
+  assert.match(toml, /database_name\s*=\s*"navpulse-sync-ops"/);
   assert.match(toml, /binding\s*=\s*"VAULT"/);
   assert.match(toml, /pages_build_output_dir\s*=\s*"public"/);
+});
+
+test('同步账本走独立 OPS_DB，订阅队列仍走共享 SYNC_DB', async () => {
+  const shared = createTestD1();
+  const ops = createTestD1();
+  const env = { SYNC_DB: shared, OPS_DB: ops };
+  const v = await createVault(env);
+  const base = `/v2/vaults/${v.vault_id}`;
+  const post = await call(env, `${base}/ops`, { method: 'POST', token: v.device_token, body: { ops: [makeOp(1)] } });
+  assert.equal(post.status, 200);
+  assert.equal((await post.json()).accepted, 1);
+  assert.equal(ops.raw.prepare('SELECT COUNT(*) AS c FROM syn_ops').get().c, 1, 'ops 写入 OPS_DB');
+  assert.equal(shared.raw.prepare('SELECT COUNT(*) AS c FROM syn_ops').get().c, 0, '采集库不承载同步 ops');
+  assert.equal(ops.raw.prepare('SELECT COUNT(*) AS c FROM syn_vaults').get().c, 1, 'vault 写入 OPS_DB');
+  assert.equal(shared.raw.prepare('SELECT COUNT(*) AS c FROM syn_vaults').get().c, 0, '采集库不承载同步 vault');
+  const sub = await call(env, '/api/subscribe-code', {
+    method: 'POST',
+    body: { items: [{ code: '21GS2637', provider_hint: 'icbc' }] },
+    headers: { 'CF-Connecting-IP': '198.51.100.91' },
+  });
+  assert.equal(sub.status, 200);
+  assert.equal(shared.raw.prepare('SELECT COUNT(*) AS c FROM syn_code_requests').get().c, 1, '订阅队列仍写 SYNC_DB 供采集器消费');
+});
+
+test('D1 当日写配额触顶时 /ops 走 KV 应急队列，解冻后自动回写 D1', async () => {
+  const db = createTestD1();
+  const kv = createMockKV();
+  const env = { SYNC_DB: db, OPS_DB: db, SHARDS_KV: kv };
+  const v = await createVault(env);
+  const base = `/v2/vaults/${v.vault_id}`;
+  const origBatch = db.batch.bind(db);
+  db.batch = async () => { throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit [code: 7500]"); };
+
+  const op1 = makeOp(1);
+  const post = await call(env, `${base}/ops`, { method: 'POST', token: v.device_token, body: { ops: [op1] } });
+  assert.equal(post.status, 200);
+  const pj = await post.json();
+  assert.equal(pj.kv_deferred, true);
+  assert.ok(pj.kv_op_ids.includes(op1.op_id));
+  const get = await call(env, `${base}/ops`, { token: v.device_token });
+  const gj = await get.json();
+  assert.equal(gj.ops.length, 1, 'GET /ops 能读到 KV 应急队列中的操作');
+  assert.equal(gj.ops[0].op_id, op1.op_id);
+  const head = await (await call(env, `${base}/head`, { token: v.device_token })).json();
+  assert.equal(head.latest_seq, gj.latest_seq, 'head 包含应急队列最新 seq');
+
+  // 解冻后恢复 D1 写入：下一次 POST 自动回写并清理 KV
+  db.batch = origBatch;
+  const op2 = makeOp(2);
+  const post2 = await call(env, `${base}/ops`, { method: 'POST', token: v.device_token, body: { ops: [op2] } });
+  assert.equal(post2.status, 200);
+  assert.equal((await post2.json()).kv_deferred, undefined);
+  assert.equal(kv.map.size, 0, 'KV 应急队列已清空');
+  const get2 = await (await call(env, `${base}/ops`, { token: v.device_token })).json();
+  assert.equal(get2.ops.length, 2, 'D1 中包含回写与新增操作');
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM syn_ops').get().c, 2);
 });

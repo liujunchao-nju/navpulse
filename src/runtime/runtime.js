@@ -2108,7 +2108,9 @@ export function createAppRuntime(deps = {}) {
             self.state.sync.statusText = '同步异常：' + self.state.sync.error;
           } else if (st.ok) {
             self.state.sync.error = '';
-            self.state.sync.statusText = st.last_sync_at ? '自动同步已开启' : (self.state.sync.statusText || '自动同步已开启');
+            self.state.sync.statusText = st.kv_deferred
+              ? '已同步到云端应急队列（D1 配额恢复后自动归档，多端同步可用）'
+              : (st.last_sync_at ? '自动同步已开启' : (self.state.sync.statusText || '自动同步已开启'));
           }
           // 设备授权被吊销：停止自动重试并明确告知，不清空本地账本
           if ((st.unauthorized || st.authorized === false) && !self._syncUnauthHandled) {

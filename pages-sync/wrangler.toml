@@ -15,6 +15,12 @@ binding = "SYNC_DB"
 database_name = "navpulse-sync-v2"
 database_id = "f8a24e26-7590-42bb-b265-814b2c56e93e"
 
+# 同步账本专用库：与采集库隔离，避免采集写满免费档 10 万行/天时拖垮多端同步
+[[d1_databases]]
+binding = "OPS_DB"
+database_name = "navpulse-sync-ops"
+database_id = "50266f86-59a9-4a09-b171-b0457f002452"
+
 [[services]]
 binding = "COLLECTOR"
 service = "navpulse-collector"
