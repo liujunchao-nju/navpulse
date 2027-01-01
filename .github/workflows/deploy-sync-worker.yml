@@ -1,0 +1,38 @@
+name: Deploy sync worker
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "sync-worker/**"
+      - ".github/workflows/deploy-sync-worker.yml"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Cloudflare secrets
+        id: cfg
+        run: |
+          if [ -n "${{ secrets.CLOUDFLARE_API_TOKEN }}" ] && [ -n "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ] && [ -n "${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 Cloudflare 凭据，跳过 Worker 部署（不影响网页主站）。"
+          fi
+
+      - name: Inject KV namespace id
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}/" sync-worker/wrangler.toml
+
+      - name: Deploy Worker
+        if: steps.cfg.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: sync-worker
+          command: deploy

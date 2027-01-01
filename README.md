@@ -131,3 +131,37 @@ python scripts/e2e_browser.py           # 真实浏览器端到端与帧率测�
 代码采用 [MIT License](LICENSE) 开源。`frontend/js/vendor/` 下打包的 Vue（MIT）与 ECharts（Apache-2.0）遵循其各自原始许可证。代码开源不授予任何上游金融数据的商业转售权。
 
 > **免责声明**：本工具展示的所有净值、万份收益、收益率与估算数据均来源于公开渠道，仅供参考，不构成任何投资建议。市场有风险，投资需谨慎。
+
+---
+
+## 多端自动同步（端到端加密，可选）
+
+静态公开站的个人账本默认**只存在当前浏览器本地**（`localStorage`）。要让电脑 / iPad / 手机三端自动同步，项目提供一套**零知识（端到端加密）**方案：
+
+1. 在仓库 `sync-worker/` 部署一个 Cloudflare Worker + KV（免费套餐额度对个人三端绰绰有余）：
+   ```bash
+   cd sync-worker
+   npx wrangler login                       # 浏览器登录一次 Cloudflare
+   npx wrangler kv namespace create VAULT   # 复制返回的命名空间 id
+   # 把 id 填入 wrangler.toml 的 REPLACE_WITH_KV_NAMESPACE_ID
+   npx wrangler deploy                      # 得到 https://navpulse-sync.<子域>.workers.dev
+   ```
+   也可以把 `CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_KV_NAMESPACE_ID` 配到 GitHub Secrets 后手动运行 `Deploy sync worker` 工作流。
+2. 打开网页 →「备份 / 装到手机」→「4. 多端自动同步」：填入 Worker 地址和**你自设的同步口令**（三端必须相同）。
+   - 同步口令经 PBKDF2-SHA256(21 万次) 派生 AES-GCM-256 密钥，账本 JSON 在**浏览器本地加密**后才上传；云端只保存密文，`vaultId` 为口令 SHA-256 哈希前 16 字节，不可反推口令。
+   - 本机每次新增/删除会先规范化条目 `uid` 与时间戳，命中变更后 1.2 秒防抖自动上传；其他设备打开页面、切回前台或每 60 秒自动拉取，按条目做 LWW（同一条目以最后修改为准）合并，删除用墓碑记录，冲突会重试并在极端并发下提示，**不会整份覆盖丢账**。
+   - 防呆：新设备若输入了拼错的口令且本机为空账本，会明确提示“未找到该口令对应云端账本”，不会偷偷建空库；已有数据设备首次开启即为创建云端密文库。
+
+核心纯逻辑见 `frontend/js/sync_core.js`（Node 单测 `tests/test_sync_core_node.js`，23 项）；Worker 见 `sync-worker/worker.js`；端到端浏览器验证见 `scripts/e2e_sync_browser.py`（三设备上下文 + 本地模拟 Worker：密文不含明文、跨设备合并、错口令拒绝）。
+
+## 数据源扩展（减少信息差）
+
+在原有工行/招行/建行/中银公开净值适配器之外，快照现在额外覆盖：
+
+- **公募基金全市场目录**：天天基金 `fundcode_search.js` 约 **3.2 万只**基金（代码/简称/类型），静态网页搜索框即可按代码或名称检索（`data/fund_catalog.json`，懒加载）；
+- **基金分类排行**：货币型 / 债券型 / 股票型 / 混合型 / 指数型 / QDII 六类各前 60 名（净值/万份收益、七日年化、近 1 月/3 月/1 年/今年来/成立来等，列为经真实历史净值反推核实；`data/fund_rank.json`）；
+- **基金曲线池扩容**：自动从各分类榜单挑选代表基金（约 30 只）同步近两个月净值曲线进入公开快照；
+- **招行全平台产品目录**：招行公开查询平台 `finprod` 约 **10,668 只**产品（覆盖招银理财及 20+ 家代销理财子公司），快照收录前 40 页约 **2,000 只**含最新净值、风险等级、开放状态、起购金额、管理费（`data/cmb_pool.json`），并在「选品与对比 → 招行全平台」提供筛选/分页/加入自选；
+- **场内 ETF / 指数扩展**：沪深300、中证500、中证1000、科创50、纳指、标普500、黄金、国债、证券、酒、医疗、新能源车、半导体、创业板等 16 只主流 ETF 行情与 120 日 K 线；
+- **建行精选池自愈**：短曲线自动重试 + 从上次已发布快照回退合并长曲线，避免瞬时网络抖动把已收录曲线降级为单点。
+

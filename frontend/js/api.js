@@ -6,6 +6,7 @@
 (function (root) {
   "use strict";
   var LS_KEY = "navpulse_local_v1";
+  var SYNC_CFG_KEY = "navpulse_sync_cfg_v1";
   var Domain = root.NavDomain;
 
   function pad(n) { return String(n).padStart(2, "0"); }
@@ -233,11 +234,167 @@
       try {
         var result = mutatorFn(fresh);
         fresh._rev = (Number(fresh._rev) || 0) + 1;
+        if (this.mode !== "live" && typeof window !== "undefined" && window.NavSyncCore && !this._syncApplying) {
+          try {
+            var _norm = window.NavSyncCore.normalizeStateForSync(fresh, prevState, Date.now());
+            if (_norm && _norm.state) { fresh = _norm.state; this.state = fresh; }
+          } catch (eNorm) {}
+        }
         this._saveLocal();
+        if (this.mode !== "live" && !this._syncApplying && this._getSyncCfg && this._getSyncCfg()) this._scheduleSyncPush();
         return result;
       } catch (e) {
         try { this.state = this._loadLocal(); } catch (err) { this.state = prevState; }
         throw e;
+      }
+    },
+    _getSyncCfg: function () {
+      try { return JSON.parse(localStorage.getItem(SYNC_CFG_KEY) || "null"); } catch (e) { return null; }
+    },
+    _setSyncCfg: function (cfg) {
+      try { if (cfg) localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(cfg)); else localStorage.removeItem(SYNC_CFG_KEY); } catch (e) {}
+    },
+    _scheduleSyncPush: function () {
+      var self = this;
+      if (this._syncPushTimer) clearTimeout(this._syncPushTimer);
+      this._syncPushTimer = setTimeout(function () { self.syncNow({ silent: true }).catch(function () {}); }, 1200);
+    },
+    syncStatus: function () {
+      var c = this._getSyncCfg();
+      return {
+        enabled: !!(c && c.enabled && c.endpoint && c.passphrase),
+        endpoint: (c && c.endpoint) || "",
+        vaultId: (c && c.vaultId) || "",
+        lastSyncAt: (c && c.lastSyncAt) || "",
+        lastError: (c && c.lastError) || "",
+        rev: (c && c.rev) || 0,
+      };
+    },
+    syncConfigure: async function (endpoint, passphrase, opts) {
+      opts = opts || {};
+      if (this.mode === "live") return { ok: false, message: "自动多端同步用于静态公开站；本机实时版的账本保存在本地数据库。" };
+      endpoint = String(endpoint || "").trim().replace(/\/+$/, "");
+      passphrase = String(passphrase || "").trim();
+      if (!/^https?:\/\//.test(endpoint)) return { ok: false, message: "请填写同步服务地址（https:// 开头，例如 https://navpulse-sync.xxx.workers.dev）" };
+      if (passphrase.length < 6) return { ok: false, message: "同步口令至少 6 位（建议字母+数字，用于端到端加密，忘记无法找回）" };
+      var SC = (typeof window !== "undefined") ? window.NavSyncCore : null;
+      if (!SC) return { ok: false, message: "同步加密模块尚未加载，请刷新页面重试" };
+      var vaultId = await SC.deriveVaultId(passphrase);
+      var old = this._getSyncCfg();
+      // 预检：云端是否已有该口令对应的密文库；若空库且本机也暂无账本数据，多半是口令输错，避免静默建空库
+      try {
+        var pre = await fetch(endpoint + "/v/" + encodeURIComponent(vaultId), { cache: "no-store" });
+        if (pre.status === 404) {
+          var loc0 = this._loadLocal();
+          var hasData = (loc0.transactions || []).length > 0 || (loc0.watchlist || []).length > 0 || Object.keys(loc0.custom_navs || {}).length > 0 || (loc0.balances || []).length > 0 || (loc0.rules || []).length > 0;
+          if (!hasData) {
+            return { ok: false, code: "EMPTY_VAULT", message: "未找到该同步口令对应的云端账本：请检查口令是否输错（如果是首次开启同步，请先录入或导入账本后再开启）" };
+          }
+        } else if (pre.status !== 200) {
+          return { ok: false, message: "同步服务连接失败 HTTP " + pre.status + "，请检查地址是否正确" };
+        }
+      } catch (ePre) {
+        return { ok: false, message: "无法连接同步服务，请检查地址与网络：" + ((ePre && ePre.message) || ePre) };
+      }
+      this._setSyncCfg({ enabled: true, endpoint: endpoint, passphrase: passphrase, vaultId: vaultId, rev: 0, lastSyncAt: "", lastError: "" });
+      var r = await this.syncNow({ silent: true, forceInit: true });
+      if (!r || r.ok === false) {
+        if (old) this._setSyncCfg(old); else this._setSyncCfg(null);
+        return { ok: false, message: (r && r.message) || "连接同步服务失败，请检查地址与网络" };
+      }
+      return { ok: true, message: r.message || "多端自动同步已开启", status: this.syncStatus() };
+    },
+    syncDisable: function () {
+      if (this._syncPushTimer) { clearTimeout(this._syncPushTimer); this._syncPushTimer = null; }
+      this._setSyncCfg(null);
+      return { ok: true, message: "已关闭自动同步（云端密文保留，本地账本不受影响）" };
+    },
+    syncNow: async function (opts) {
+      opts = opts || {};
+      if (this.mode === "live") return { ok: false, message: "live mode" };
+      var cfg = this._getSyncCfg();
+      if (!cfg || !cfg.enabled || !cfg.endpoint || !cfg.passphrase) return { ok: false, message: "尚未开启多端同步" };
+      var SC = (typeof window !== "undefined") ? window.NavSyncCore : null;
+      if (!SC) return { ok: false, message: "同步加密模块未加载" };
+      if (this._syncing) return { ok: false, message: "同步进行中", busy: true };
+      this._syncing = true;
+      try {
+        var localNow = this._loadLocal();
+        var normL = SC.normalizeStateForSync(localNow, localNow, Date.now());
+        var merged = normL.state;
+        var loop = 0;
+        while (loop < 3) {
+          loop++;
+          var remoteRev = 0, remoteDoc = null;
+          var gr = await fetch(cfg.endpoint + "/v/" + encodeURIComponent(cfg.vaultId), { cache: "no-store" });
+          if (gr.status === 200) {
+            var gj = await gr.json();
+            remoteRev = Number(gj.rev || 0);
+            remoteDoc = gj.doc || null;
+          } else if (gr.status !== 404) {
+            throw new Error("同步服务读取失败 HTTP " + gr.status);
+          }
+          if (remoteDoc) {
+            var remoteState = null;
+            try { remoteState = await SC.decryptState(remoteDoc, cfg.passphrase); }
+            catch (de) { throw new Error("同步口令与此前设备不一致（无法解密云端账本），请核对口令"); }
+            var mg = SC.mergeStates(merged, remoteState);
+            merged = mg.merged;
+            this._applyMergedLocal(merged, !!mg.changedFromRemote);
+            if (!mg.changedFromLocal && !mg.changedFromRemote) {
+              cfg.rev = remoteRev;
+              cfg.lastSyncAt = new Date().toISOString();
+              cfg.lastError = "";
+              this._setSyncCfg(cfg);
+              this._emitSyncStatus(true, "已是最新");
+              return { ok: true, message: "已是最新", changed: false };
+            }
+          } else {
+            this._applyMergedLocal(merged, false);
+          }
+          var enc = await SC.encryptState(merged, cfg.passphrase);
+          var pr = await fetch(cfg.endpoint + "/v/" + encodeURIComponent(cfg.vaultId), {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ base_rev: remoteRev, doc: enc }),
+          });
+          if (pr.status === 409) continue;
+          if (!pr.ok) throw new Error("同步服务写入失败 HTTP " + pr.status);
+          var pj = await pr.json();
+          cfg.rev = Number(pj.rev || remoteRev + 1);
+          cfg.lastSyncAt = new Date().toISOString();
+          cfg.lastError = "";
+          this._setSyncCfg(cfg);
+          this._emitSyncStatus(true, "已同步");
+          return { ok: true, message: "同步完成", changed: true };
+        }
+        throw new Error("多设备同时写入冲突，请稍后重试");
+      } catch (e) {
+        cfg.lastError = String((e && e.message) || e);
+        this._setSyncCfg(cfg);
+        this._emitSyncStatus(false, cfg.lastError);
+        if (!opts.silent) return { ok: false, message: cfg.lastError };
+        return { ok: false, message: cfg.lastError, silent: true };
+      } finally {
+        this._syncing = false;
+      }
+    },
+    _applyMergedLocal: function (merged, changedFromRemote) {
+      try {
+        var doc = JSON.parse(JSON.stringify(merged));
+        this._syncApplying = true;
+        this.state = doc;
+        localStorage.setItem(LS_KEY, JSON.stringify(doc));
+        if (changedFromRemote && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("navpulse-sync-applied", { detail: { changed: true } }));
+        }
+      } finally { this._syncApplying = false; }
+    },
+    _emitSyncStatus: function (ok, msg) {
+      if (typeof window !== "undefined") {
+        try {
+          window.dispatchEvent(new CustomEvent("navpulse-sync-status", { detail: { ok: !!ok, message: msg || "", at: new Date().toISOString(), status: this.syncStatus() } }));
+        } catch (e) {}
       }
     },
     _runLocal: function (fn) {
@@ -901,6 +1058,45 @@
           }
         }
       });
+      // 全市场公募基金目录（约 3.2 万只）与招行全平台产品目录（约 2 千只）静态检索
+      try {
+        var kwLower = String(q || "").trim().toLowerCase();
+        if (kwLower && items.length < 14) {
+          var fcat = await this._ensureFundCatalog();
+          for (var fi = 0; fi < fcat.length && items.length < 14; fi++) {
+            var frow = fcat[fi], fc = String(frow[0] || ""), fn = String(frow[1] || ""), ftp = String(frow[2] || "");
+            if (fc.indexOf(String(q || "").trim()) >= 0 || fn.toLowerCase().indexOf(kwLower) >= 0) {
+              var fk = "fund:" + fc;
+              if (!seen[fk]) {
+                seen[fk] = true;
+                items.push({
+                  candidate_type: "fund", provider: "eastmoney", title: fn,
+                  subtitle: "代码 " + fc + " · " + ftp + " · 天天基金全市场目录",
+                  code_label: fc, fund_code: fc, unit_kind: ftp.indexOf("货币") >= 0 ? "income" : "nav",
+                  in_snapshot: false, action_label: "加入自选",
+                });
+              }
+            }
+          }
+        }
+        if (kwLower && items.length < 18) {
+          var cpool = await this._ensureCmbPool();
+          for (var ci = 0; ci < cpool.length && items.length < 18; ci++) {
+            var cr = cpool[ci], ccode = String(cr.c || "");
+            if (ccode.toLowerCase().indexOf(kwLower) >= 0 || String(cr.n || "").toLowerCase().indexOf(kwLower) >= 0 || String(cr.m || "").toLowerCase().indexOf(kwLower) >= 0) {
+              var ckey = "cmb:" + ccode;
+              if (!seen[ckey]) {
+                seen[ckey] = true;
+                items.push({
+                  candidate_type: "bank_wealth", provider: "cmb", title: cr.n || ccode,
+                  subtitle: "份额代码 " + ccode + " · " + (cr.m || "理财机构") + (cr.r ? " · 风险 " + cr.r : "") + (cr.nav ? " · 最新净值 " + cr.nav : ""),
+                  code_label: ccode, share_code: ccode, provider_key: ckey, unit_kind: "nav", in_snapshot: false, action_label: "加入自选",
+                });
+              }
+            }
+          }
+        }
+      } catch (e) {}
       return Promise.resolve({ items: items.slice(0, 14), hint: items.length ? "静态模式：已在快照池的产品可直接自动更新净值。" : "未在公开快照中找到；静态托管页不支持实时抓源，可尝试本地实时模式或 CSV 导入净值。" });
     },
 
@@ -1108,6 +1304,79 @@
       if (this.mode === "live") return this._req("GET", "api/ccb/catalog/progress");
       return Promise.resolve({ mode: "static", running: false, cached_count: (this.ccbPool || []).length });
     },
+    _ensureCmbPool: async function () {
+      if (this.cmbPool) return this.cmbPool;
+      try {
+        var r = await fetch("data/cmb_pool.json", { cache: "no-cache" });
+        var j = r.ok ? await r.json() : { items: [] };
+        this.cmbPool = Array.isArray(j.items) ? j.items : [];
+        this.cmbPoolMeta = j.meta || {};
+      } catch (e) { this.cmbPool = []; this.cmbPoolMeta = {}; }
+      return this.cmbPool;
+    },
+    cmbCatalog: async function (opts) {
+      opts = opts || {};
+      var pool = await this._ensureCmbPool();
+      var kw = String(opts.keyword || "").trim().toLowerCase();
+      var mgr = String(opts.manager || "").trim();
+      var risk = String(opts.risk || "").trim();
+      var openOnly = !!opts.openOnly;
+      var sortBy = opts.sortBy || "default";
+      var arr = pool.filter(function (x) {
+        if (mgr && x.m !== mgr) return false;
+        if (risk && x.r !== risk) return false;
+        if (openOnly && String(x.st) !== "1") return false;
+        if (!kw) return true;
+        return String(x.n || "").toLowerCase().indexOf(kw) >= 0 || String(x.name || "").toLowerCase().indexOf(kw) >= 0 || String(x.c || "").toLowerCase().indexOf(kw) >= 0 || String(x.m || "").toLowerCase().indexOf(kw) >= 0;
+      });
+      if (sortBy === "code") arr.sort(function (a, b) { return String(a.c).localeCompare(String(b.c)); });
+      var lim = Number(opts.limit || 30), off = Number(opts.offset || 0);
+      var managersMap = {};
+      pool.forEach(function (x) { var m = x.m || "其他"; managersMap[m] = (managersMap[m] || 0) + 1; });
+      return {
+        items: arr.slice(off, off + lim),
+        total_filtered: arr.length,
+        state: {
+          mode: "static", cached_count: pool.length, total_reported: (this.cmbPoolMeta || {}).source_total || pool.length,
+          updated_at: (this.cmbPoolMeta || {}).updated_at || "",
+          managers: Object.keys(managersMap).map(function (k) { return { m: k, n: managersMap[k] }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 30),
+        },
+      };
+    },
+    _ensureFundCatalog: async function () {
+      if (this._fundCatalogCache) return this._fundCatalogCache;
+      try {
+        var r = await fetch("data/fund_catalog.json", { cache: "no-cache" });
+        this._fundCatalogCache = r.ok ? await r.json() : [];
+      } catch (e) { this._fundCatalogCache = []; }
+      return this._fundCatalogCache;
+    },
+    _ensureFundRank: async function () {
+      if (this.fundRankDoc) return this.fundRankDoc;
+      try {
+        var r = await fetch("data/fund_rank.json", { cache: "no-cache" });
+        this.fundRankDoc = r.ok ? await r.json() : { boards: [] };
+      } catch (e) { this.fundRankDoc = { boards: [] }; }
+      return this.fundRankDoc;
+    },
+    fundRank: async function (opts) {
+      opts = opts || {};
+      var doc = await this._ensureFundRank();
+      var boards = doc.boards || [];
+      var board = opts.board || "zq";
+      var cur = boards.find(function (b) { return b.board === board; }) || boards[0] || { items: [], total: 0 };
+      var kw = String(opts.keyword || "").trim().toLowerCase();
+      var items = (cur.items || []).filter(function (x) {
+        if (!kw) return true;
+        return String(x.name || "").toLowerCase().indexOf(kw) >= 0 || String(x.code || "").indexOf(kw) >= 0;
+      });
+      var lim = Number(opts.limit || 60);
+      return {
+        board: cur.board, boards: boards.map(function (b) { return { board: b.board, label: b.label, total: b.total }; }),
+        total: cur.total || items.length, items: items.slice(0, lim),
+      };
+    },
+    fundCatalog: async function () { return this._ensureFundCatalog(); },
     ccbLookupCode: function (code, channelOrg) {
       if (this.mode === "live") return this._req("POST", "api/ccb/lookup-code", { code: code, channel_org: channelOrg || "建设银行" });
       var self = this;

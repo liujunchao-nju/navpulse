@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import datetime
 import shutil
 import subprocess
@@ -46,7 +47,11 @@ PUBLIC_CCB_FALLBACK_CODES = [
     "JXRX3MGSL26051402",  # 睿鑫优选最低持有90天第2期/代销建信（单位净值）
     "BKBC00GS260915024",  # 贝淳固定收益类17期每日开放/代销贝莱德建信（单位净值）
 ]
-PUBLIC_ETF_SECIDS = ["sh510300", "sh588000"]
+PUBLIC_ETF_SECIDS = [
+    "sh510300", "sh588000", "sh510500", "sh512100", "sh513100", "sh513500",
+    "sh518880", "sh511010", "sh511260", "sh512880", "sh512690", "sh512170",
+    "sh515030", "sh512480", "sz159915", "sz159949",
+]
 PUBLIC_FUND_CODES = ["000198", "110022"]
 
 
@@ -88,14 +93,36 @@ def worker_run(out_dir: Path) -> int:
     """子进程入口：此处首次 import app，数据库 URL 已指向临时目录。"""
     sys.path.insert(0, str(ROOT))
     from app.db import init_db, SessionLocal
-    from app.services import sync as sy, ccb_catalog as cc
-    from app.providers import ccb_wealth as ccb
+    from app.services import sync as sy, ccb_catalog as cc, cmb_catalog as cmc
+    from app.providers import ccb_wealth as ccb, fund_market as fm
 
     init_db()
+    out_dir.mkdir(parents=True, exist_ok=True)
     session = SessionLocal()
     try:
-        print("[snapshot] syncing public funds...", flush=True)
-        r_fund = sy.sync_funds_batch(session, PUBLIC_FUND_CODES, pages=2, watch=True, tenant_id=1)
+        print("[snapshot] fetching fund catalog & rank boards...", flush=True)
+        fund_extra_codes: list[str] = []
+        try:
+            fund_catalog = fm.fetch_fund_catalog()
+            (out_dir / "fund_catalog.json").write_text(json.dumps(fund_catalog, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            print(f"[snapshot] fund_catalog count={len(fund_catalog)}", flush=True)
+        except Exception as exc:
+            print(f"[snapshot] fund_catalog warning: {str(exc)[:110]}", flush=True)
+        try:
+            fund_rank_doc = fm.build_rank_snapshot(pn=int(os.environ.get("NAVPULSE_FUND_RANK_PN", "60")))
+            (out_dir / "fund_rank.json").write_text(json.dumps(fund_rank_doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            pick_per = {"hb": 5, "zq": 5, "gp": 5, "hh": 5, "zs": 5, "qdii": 3}
+            for b in fund_rank_doc.get("boards") or []:
+                for row in (b.get("items") or [])[: pick_per.get(b.get("board"), 0)]:
+                    fc = str(row.get("code") or "")
+                    if re.fullmatch(r"\d{6}", fc):
+                        fund_extra_codes.append(fc)
+            print(f"[snapshot] fund_rank boards={len(fund_rank_doc.get('boards') or [])} extra_codes={len(set(fund_extra_codes))}", flush=True)
+        except Exception as exc:
+            print(f"[snapshot] fund_rank warning: {str(exc)[:110]}", flush=True)
+        all_fund_codes = list(dict.fromkeys(list(PUBLIC_FUND_CODES) + fund_extra_codes))
+        print(f"[snapshot] syncing public funds... codes={len(all_fund_codes)}", flush=True)
+        r_fund = sy.sync_funds_batch(session, all_fund_codes, pages=2, watch=True, tenant_id=1)
         print(f"[snapshot] funds ok={r_fund['succeeded']} fail={r_fund['failed']}", flush=True)
 
         print("[snapshot] syncing BOCWM public pool...", flush=True)
@@ -156,6 +183,16 @@ def worker_run(out_dir: Path) -> int:
             repo_data = sy.sync_repo_rates(session, tenant_id=1)
         except Exception as exc:
             print(f"[snapshot] repo rates warning: {exc}", flush=True)
+
+        print("[snapshot] fetching CMB finprod catalog pool...", flush=True)
+        try:
+            cmb_pages = int(os.environ.get("NAVPULSE_CMB_PAGES", "40"))
+            cmb_cache = cmc.fetch_pages(pages=cmb_pages)
+            cmb_pool = cmc.build_public_pool(cmb_cache, max_items=2600)
+            (out_dir / "cmb_pool.json").write_text(json.dumps(cmb_pool, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            print(f"[snapshot] cmb_pool cached={cmb_pool['meta']['cached_count']} source_total={cmb_pool['meta']['source_total']}", flush=True)
+        except Exception as exc:
+            print(f"[snapshot] cmb catalog warning: {str(exc)[:110]}", flush=True)
 
         payload, catalog = sy.build_public_snapshot(session, include_catalog_limit=6275)
         payload["repo_rates"] = repo_data
@@ -294,6 +331,27 @@ def main() -> int:
         catalog_text = catalog_file.read_text(encoding="utf-8") if catalog_file.exists() else "[]"
         new_ccb_pool = json.loads((out_json / "ccb_pool.json").read_text(encoding="utf-8")) if (out_json / "ccb_pool.json").exists() else {"meta": {}, "items": []}
 
+        def _read_extra(name: str, empty_text: str) -> str:
+            f = out_json / name
+            if f.exists() and f.read_text(encoding="utf-8").strip() not in ("", "null"):
+                return f.read_text(encoding="utf-8")
+            pf = ROOT / "frontend" / "data" / name
+            if pf.exists():
+                return pf.read_text(encoding="utf-8")
+            return empty_text
+
+        fund_catalog_text = _read_extra("fund_catalog.json", "[]")
+        fund_rank_text = _read_extra("fund_rank.json", '{"boards":[],"errors":[]}')
+        cmb_pool_text = _read_extra("cmb_pool.json", '{"meta":{},"items":[]}')
+        # 排行若本轮抓取为空而旧版有数据，保留旧版
+        try:
+            if not (json.loads(fund_rank_text).get("boards")):
+                pf = ROOT / "frontend" / "data" / "fund_rank.json"
+                if pf.exists() and json.loads(pf.read_text(encoding="utf-8")).get("boards"):
+                    fund_rank_text = pf.read_text(encoding="utf-8")
+        except Exception:
+            pass
+
     prev_file = Path(os.environ["PREV_SNAPSHOT_FILE"]) if os.environ.get("PREV_SNAPSHOT_FILE") else (ROOT / "frontend" / "data" / "snapshot.json")
     prev = None
     if prev_file.exists():
@@ -320,6 +378,9 @@ def main() -> int:
         (target / "snapshot.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         (target / "bocwm_catalog.json").write_text(catalog_text, encoding="utf-8")
         (target / "ccb_pool.json").write_text(json.dumps(merged_pool, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        (target / "fund_catalog.json").write_text(fund_catalog_text, encoding="utf-8")
+        (target / "fund_rank.json").write_text(fund_rank_text, encoding="utf-8")
+        (target / "cmb_pool.json").write_text(cmb_pool_text, encoding="utf-8")
 
     shutil.copy2(ROOT / "frontend" / "index.html", dist / "index.html")
     if (ROOT / "frontend" / "manifest.webmanifest").exists():

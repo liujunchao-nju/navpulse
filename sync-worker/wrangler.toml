@@ -1,0 +1,10 @@
+name = "navpulse-sync"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# 部署前执行：npx wrangler kv namespace create VAULT
+# 将返回的 id 填入下方（也可通过 GitHub Actions 自动替换）
+[[kv_namespaces]]
+binding = "VAULT"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"

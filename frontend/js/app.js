@@ -1551,6 +1551,7 @@
           ready.value = true;
           await maybeImportPackFromHash();
           setupAutoAppUpdate();
+          setupAutoSync();
           _autoTimer = setInterval(function () {
             if (Api.mode === "live" && document.visibilityState === "visible" && !modal.type && !syncing.value) loadAll(true);
           }, 90000);
@@ -1706,6 +1707,9 @@
         ccbQ: "", ccbManager: "", ccbOnlyIncome: false, ccbSort: "date",
         ccbItems: [], ccbTotal: 0, ccbPage: 1, ccbLimit: 20, ccbState: {}, ccbLoading: false, ccbCatalogLoaded: false,
         codeLookup: "", lookupBusy: false, syncingKey: "", catalogSyncProgress: false,
+        cmbQ: "", cmbManager: "", cmbRisk: "", cmbOpenOnly: false, cmbSort: "default",
+        cmbItems: [], cmbTotal: 0, cmbPage: 1, cmbLimit: 30, cmbState: {}, cmbLoading: false,
+        fundBoard: "zq", fundQ: "", fundItems: [], fundBoards: [], fundTotal: 0, fundLoading: false, fundLoaded: false, fundMeta: {},
       });
       var compareList = ref([]);
       try { compareList.value = JSON.parse(localStorage.getItem("navpulse_compare") || "[]") || []; } catch (e) { compareList.value = []; }
@@ -1717,7 +1721,9 @@
         { k: "ccb", t: "建设银行在售" },
         { k: "icbc", t: "工商银行" },
         { k: "cmb", t: "招商银行" },
+        { k: "cmb_all", t: "招行全平台" },
         { k: "bocwm", t: "中银理财" },
+        { k: "fund_rank", t: "基金排行" },
       ];
 
       var filteredPoolCards = computed(function () {
@@ -1764,13 +1770,73 @@
 
       async function selectPickerChannel(ch) {
         picker.channel = ch;
-        if (ch !== "ccb") {
-          if (!picker.poolLoaded || picker.channel === "all") await loadBankPool();
-        } else {
+        if (ch === "ccb") {
           if (!picker.poolLoaded) loadBankPool();
           loadCcbCatalog();
+          return;
         }
+        if (ch === "cmb_all") { loadCmbPool(); return; }
+        if (ch === "fund_rank") { loadFundRank(); return; }
+        if (!picker.poolLoaded || ch === "all") await loadBankPool();
       }
+
+      async function loadCmbPool() {
+        picker.cmbLoading = true;
+        try {
+          var r = await Api.cmbCatalog({
+            keyword: picker.cmbQ, manager: picker.cmbManager, risk: picker.cmbRisk,
+            openOnly: picker.cmbOpenOnly, sortBy: picker.cmbSort,
+            limit: picker.cmbLimit, offset: (picker.cmbPage - 1) * picker.cmbLimit,
+          });
+          picker.cmbItems = r.items || [];
+          picker.cmbTotal = r.total_filtered || 0;
+          picker.cmbState = r.state || {};
+        } catch (e) { pushToast("error", "招行全平台目录读取失败：" + (e.message || e)); }
+        finally { picker.cmbLoading = false; }
+      }
+      var _cmbFilterTimer = null;
+      watch(function () { return [picker.cmbQ, picker.cmbManager, picker.cmbRisk, picker.cmbOpenOnly, picker.cmbSort]; }, function () {
+        if (picker.channel !== "cmb_all") return;
+        picker.cmbPage = 1;
+        clearTimeout(_cmbFilterTimer);
+        _cmbFilterTimer = setTimeout(loadCmbPool, 220);
+      });
+      function cmbChangePage(d) {
+        var np = picker.cmbPage + d;
+        if (np < 1 || (np - 1) * picker.cmbLimit >= picker.cmbTotal) return;
+        picker.cmbPage = np;
+        loadCmbPool();
+      }
+      async function loadFundRank() {
+        picker.fundLoading = true;
+        try {
+          var r = await Api.fundRank({ board: picker.fundBoard, keyword: picker.fundQ });
+          picker.fundItems = r.items || [];
+          picker.fundBoards = r.boards || [];
+          picker.fundTotal = r.total || 0;
+          picker.fundLoaded = true;
+        } catch (e) { pushToast("error", "基金排行读取失败：" + (e.message || e)); }
+        finally { picker.fundLoading = false; }
+      }
+      var _fundFilterTimer = null;
+      watch(function () { return [picker.fundBoard, picker.fundQ]; }, function () {
+        if (picker.channel !== "fund_rank") return;
+        clearTimeout(_fundFilterTimer);
+        _fundFilterTimer = setTimeout(loadFundRank, 220);
+      });
+      async function addCmbRowWatch(row) {
+        return addPoolCardWatch({ provider_key: "cmb:" + row.c, share_code: row.c, name: row.n, unit_kind: "nav", channel_org: "招商银行" });
+      }
+      async function addFundRowWatch(row) {
+        try {
+          var uk = (row.wanshou !== undefined && row.wanshou !== null) ? "income" : "nav";
+          var r = await Api.quickAdd(row.code, "天天基金", "fund:" + row.code, uk);
+          if (r.ok === false) { pushToast("info", r.reason || r.message || "暂未加入"); return; }
+          pushToast("ok", r.message || ("已添加「" + row.name + "」到自选"));
+          await loadAll(true);
+        } catch (e) { pushToast("error", "添加基金失败：" + (e.message || e)); }
+      }
+      function fundExtUrl(code) { return "https://fund.eastmoney.com/" + String(code || "") + ".html"; }
 
       async function loadCcbCatalog() {
         picker.ccbLoading = true;
@@ -2051,6 +2117,8 @@
         if (v === "products") {
           if (!picker.poolLoaded) loadBankPool();
           if (picker.channel === "ccb" && !picker.ccbCatalogLoaded) loadCcbCatalog();
+          if (picker.channel === "cmb_all") loadCmbPool();
+          if (picker.channel === "fund_rank") loadFundRank();
         }
       });
       var poolSeriesKeys = computed(function () {
@@ -2067,11 +2135,84 @@
       var isWeChat = /MicroMessenger/i.test(navigator.userAgent || "");
       var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
       var tokenState = reactive({ tab: "export", out: "", input: "", password: "", busy: false, preview: null, error: "" });
+      var syncState = reactive({ endpoint: "", passphrase: "", busy: false, enabled: false, statusText: "", lastSyncAt: "", lastError: "", rev: 0 });
+
+      function refreshSyncState() {
+        try {
+          var st = Api.syncStatus();
+          syncState.enabled = !!st.enabled;
+          if (st.endpoint) syncState.endpoint = st.endpoint;
+          syncState.lastSyncAt = st.lastSyncAt || "";
+          syncState.lastError = st.lastError || "";
+          syncState.rev = st.rev || 0;
+        } catch (e) {}
+      }
+      function openSyncTab() { refreshSyncState(); tokenState.tab = "sync"; }
+      function enableSyncNow() {
+        if (syncState.busy) return;
+        syncState.busy = true;
+        (async function () {
+          try {
+            var r = await Api.syncConfigure(syncState.endpoint, syncState.passphrase, {});
+            if (r.ok === false) { pushToast("error", r.message || "同步配置失败"); return; }
+            syncState.enabled = true;
+            refreshSyncState();
+            pushToast("ok", r.message || "多端自动同步已开启");
+            try { await loadAll(true); } catch (e) {}
+          } catch (e) { pushToast("error", "开启同步失败：" + (e.message || e)); }
+          finally { syncState.busy = false; }
+        })();
+      }
+      function disableSyncNow() {
+        var r = Api.syncDisable();
+        syncState.enabled = false; syncState.lastSyncAt = ""; syncState.lastError = "";
+        pushToast("info", (r && r.message) || "已关闭自动同步");
+      }
+      async function manualSyncNow() {
+        if (syncState.busy) return;
+        syncState.busy = true;
+        try {
+          var r = await Api.syncNow({});
+          if (r.ok === false) pushToast("error", r.message || "同步失败");
+          else pushToast("ok", r.changed ? "已同步并合并最新数据" : "已是最新");
+          refreshSyncState();
+        } catch (e) { pushToast("error", "同步失败：" + (e.message || e)); }
+        finally { syncState.busy = false; }
+      }
+      function setupAutoSync() {
+        if (Api.mode === "live") return;
+        refreshSyncState();
+        window.addEventListener("navpulse-sync-applied", function () {
+          try { loadAll(true); } catch (e) {}
+          refreshSyncState();
+        });
+        window.addEventListener("navpulse-sync-status", function (ev) {
+          var d = (ev && ev.detail) || {};
+          if (d.status) {
+            syncState.lastError = d.status.lastError || "";
+            syncState.lastSyncAt = d.status.lastSyncAt || "";
+            syncState.rev = d.status.rev || 0;
+          }
+          if (d.ok === false && d.message && syncState.enabled) {
+            if (!window.__npSyncErrShown || window.__npSyncErrShown !== d.message) {
+              window.__npSyncErrShown = d.message;
+              pushToast("info", "自动同步暂未成功：" + String(d.message).slice(0, 80));
+            }
+          }
+        });
+        var trigger = function () {
+          try { if (Api.syncStatus().enabled && !document.hidden) Api.syncNow({ silent: true }).catch(function () {}); } catch (e) {}
+        };
+        setTimeout(trigger, 900);
+        document.addEventListener("visibilitychange", function () { if (!document.hidden) trigger(); });
+        setInterval(trigger, 60000);
+      }
       var _undoBeforeTokenRestore = null;
 
       function openTokenModal(tab) {
         tokenState.tab = tab || "export";
         tokenState.error = ""; tokenState.preview = null;
+        refreshSyncState();
         modal.type = "ledgerToken"; modal.busy = false; modal.error = "";
       }
 
@@ -2165,8 +2306,8 @@
 
       return Object.assign(extraApi, {
         yieldState, ysSummary, refreshForYield,
-        tokenState, isWeChat, isIOS, openTokenModal, genLedgerTokenNow, copyLedgerTokenText, previewLedgerTokenNow, applyLedgerTokenNow, installPwaNative, openCcbQuick,
-        picker, CHANNELS, filteredPoolCards, loadBankPool, selectPickerChannel, loadCcbCatalog,
+        tokenState, isWeChat, isIOS, openTokenModal, genLedgerTokenNow, copyLedgerTokenText, previewLedgerTokenNow, applyLedgerTokenNow, installPwaNative, openCcbQuick, syncState, openSyncTab, enableSyncNow, disableSyncNow, manualSyncNow, refreshSyncState,
+        picker, CHANNELS, filteredPoolCards, loadBankPool, selectPickerChannel, loadCcbCatalog, loadCmbPool, cmbChangePage, loadFundRank, addCmbRowWatch, addFundRowWatch, fundExtUrl,
         ccbChangePage, startCcbFullCatalog, lookupCcbByCode, seedPoolNow,
         compareList, compareModal, isCompared, toggleCompare, removeCompareKey, openCompareModal,
         buyItem, addPoolCardWatch, syncPoolCard, syncCcbRowAndCompare, openDetailSafe, cardKeyOf, poolSeriesKeys,
@@ -2872,6 +3013,94 @@
                   </div>
                 </div>
 
+                <!-- 招行全平台产品目录 -->
+                <div v-else-if="picker.channel === 'cmb_all'" style="margin-top:14px">
+                  <div class="banner-note info" style="margin-bottom:12px">
+                    <div>招行公开查询平台在售/存续产品目录：已收录 <strong>{{ picker.cmbState.cached_count || 0 }}</strong> 只（全平台披露共约 <strong>{{ picker.cmbState.total_reported || '—' }}</strong> 只，含招银理财及 20+ 家代销理财子公司）；净值与开放状态以招行官方为准</div>
+                  </div>
+                  <div class="ccb-filter-bar" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+                    <input class="input" v-model="picker.cmbQ" placeholder="按产品名称、代码或管理人筛选" style="flex:1;min-width:200px" />
+                    <select class="input" v-model="picker.cmbManager" style="width:auto;min-width:130px">
+                      <option value="">全部管理人</option>
+                      <option v-for="mm in (picker.cmbState.managers || [])" :key="mm.m" :value="mm.m">{{ mm.m }}（{{ mm.n }}）</option>
+                    </select>
+                    <select class="input" v-model="picker.cmbRisk" style="width:auto">
+                      <option value="">全部风险等级</option>
+                      <option value="R1">R1 低风险</option><option value="R2">R2 中低</option><option value="R3">R3 中</option><option value="R4">R4 中高</option><option value="R5">R5 高</option>
+                    </select>
+                    <label class="check-row" style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" v-model="picker.cmbOpenOnly" />只看开放中</label>
+                  </div>
+                  <div v-if="picker.cmbLoading" class="loading-line" style="position:relative;margin-bottom:8px"></div>
+                  <div v-if="picker.cmbItems.length" class="table-wrap">
+                    <table class="data-table">
+                      <thead><tr><th>产品 / 管理人</th><th>风险</th><th>状态</th><th class="num-cell">最新净值</th><th class="num-cell">起购(元)</th><th class="num-cell">管理费</th><th style="text-align:right">操作</th></tr></thead>
+                      <tbody>
+                        <tr v-for="row in picker.cmbItems" :key="row.c">
+                          <td style="max-width:340px"><div style="font-weight:600">{{ row.n }}</div><div class="small muted">{{ row.m }} · <span class="mono">{{ row.c }}</span></div></td>
+                          <td><span class="badge badge-neutral">{{ row.r || '—' }}</span></td>
+                          <td><span class="badge" :class="String(row.st) === '1' ? 'badge-ok' : 'badge-neutral'">{{ String(row.st) === '1' ? '开放中' : '其他/未开放' }}</span></td>
+                          <td class="num-cell num">{{ row.nav !== null && row.nav !== undefined ? fmtNum(row.nav, 4) : '—' }}</td>
+                          <td class="num-cell num">{{ row.buy !== null && row.buy !== undefined ? fmtNum(row.buy, 0) : '—' }}</td>
+                          <td class="num-cell num">{{ row.fee !== null && row.fee !== undefined ? fmtNum(row.fee, 2) + '%' : '—' }}</td>
+                          <td style="text-align:right"><button class="btn btn-sm btn-secondary" @click="addCmbRowWatch(row)">+ 自选</button></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div v-else-if="!picker.cmbLoading" class="empty-state muted small" style="text-align:center;padding:24px">没有符合条件的产品；可放宽筛选条件</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px">
+                    <span class="small muted">匹配 {{ picker.cmbTotal }} 只 · 第 {{ picker.cmbPage }} 页</span>
+                    <div class="inline-actions">
+                      <button class="btn btn-sm btn-ghost" :disabled="picker.cmbPage <= 1 || picker.cmbLoading" @click="cmbChangePage(-1)">上一页</button>
+                      <button class="btn btn-sm btn-ghost" :disabled="picker.cmbPage * picker.cmbLimit >= picker.cmbTotal || picker.cmbLoading" @click="cmbChangePage(1)">下一页</button>
+                    </div>
+                  </div>
+                </div>
+                <!-- 基金全市场排行（按类型，每类前 60 名 + 全市场 3.2 万只目录可在搜索框查到） -->
+                <div v-else-if="picker.channel === 'fund_rank'" style="margin-top:14px">
+                  <div class="seg picker-seg" role="tablist" style="margin-bottom:10px">
+                    <button v-for="b in picker.fundBoards" :key="b.board" class="seg-btn" :class="{ active: picker.fundBoard === b.board }" @click="picker.fundBoard = b.board">{{ b.label }}（{{ b.total }}）</button>
+                  </div>
+                  <div class="inline-actions" style="margin-bottom:12px;justify-content:space-between">
+                    <input class="input" v-model="picker.fundQ" placeholder="在榜单中按基金代码或名称筛选" style="max-width:320px" />
+                    <span class="small muted">客观数据展示，不构成推荐 · 来源天天基金公开行情</span>
+                  </div>
+                  <div v-if="picker.fundLoading" class="loading-line" style="position:relative;margin-bottom:8px"></div>
+                  <div v-if="picker.fundItems.length" class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>基金代码 / 名称</th>
+                          <th class="num-cell">{{ picker.fundBoard === 'hb' ? '万份收益' : '单位净值' }}</th>
+                          <th class="num-cell">{{ picker.fundBoard === 'hb' ? '七日年化' : '近1月' }}</th>
+                          <th v-if="picker.fundBoard !== 'hb'" class="num-cell">近3月</th>
+                          <th v-if="picker.fundBoard !== 'hb'" class="num-cell">近1年</th>
+                          <th v-if="picker.fundBoard !== 'hb'" class="num-cell">今年来</th>
+                          <th>净值日</th>
+                          <th style="text-align:right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="row in picker.fundItems" :key="row.code">
+                          <td style="max-width:320px"><div style="font-weight:600">{{ row.name }}</div><div class="small muted mono">{{ row.code }}</div></td>
+                          <td class="num-cell num">{{ picker.fundBoard === 'hb' ? (row.wanshou != null ? fmtNum(row.wanshou, 4) : '—') : (row.unit_nav != null ? fmtNum(row.unit_nav, 4) : '—') }}</td>
+                          <td class="num-cell num" :class="trendClass(picker.fundBoard === 'hb' ? row.yield7d_pct : row.r_1m)">{{ picker.fundBoard === 'hb' ? (row.yield7d_pct != null ? fmtNum(row.yield7d_pct, 2) + '%' : '—') : pctTxt(row.r_1m) }}</td>
+                          <td v-if="picker.fundBoard !== 'hb'" class="num-cell num" :class="trendClass(row.r_3m)">{{ pctTxt(row.r_3m) }}</td>
+                          <td v-if="picker.fundBoard !== 'hb'" class="num-cell num" :class="trendClass(row.r_1y)">{{ pctTxt(row.r_1y) }}</td>
+                          <td v-if="picker.fundBoard !== 'hb'" class="num-cell num" :class="trendClass(row.r_ytd)">{{ pctTxt(row.r_ytd) }}</td>
+                          <td class="small mono">{{ row.date }}</td>
+                          <td style="text-align:right">
+                            <div class="inline-actions" style="justify-content:flex-end">
+                              <button class="btn btn-sm btn-secondary" @click="addFundRowWatch(row)">+ 自选</button>
+                              <a class="btn btn-sm btn-ghost" :href="fundExtUrl(row.code)" target="_blank" rel="noopener">详情</a>
+                            </div>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div v-else-if="!picker.fundLoading" class="empty-state muted small" style="text-align:center;padding:24px">暂无该分类榜单数据，可能快照尚未收录或正在更新</div>
+                </div>
                 <!-- 非建行渠道：精选池卡片网格（工行/招行/中银/全部） -->
                 <div v-else style="margin-top:14px">
                   <div class="inline-actions" style="margin-bottom:12px;justify-content:space-between">
@@ -3874,6 +4103,7 @@
               <button class="seg-btn" :class="{ active: tokenState.tab === 'export' }" @click="tokenState.tab = 'export'">1. 复制账本口令</button>
               <button class="seg-btn" :class="{ active: tokenState.tab === 'import' }" @click="tokenState.tab = 'import'">2. 粘贴口令恢复</button>
               <button class="seg-btn" :class="{ active: tokenState.tab === 'install' }" @click="tokenState.tab = 'install'">3. 添加到手机桌面</button>
+              <button class="seg-btn" :class="{ active: tokenState.tab === 'sync' }" @click="openSyncTab">4. 多端自动同步</button>
             </div>
 
             <div v-if="tokenState.tab === 'export'">
@@ -3911,6 +4141,35 @@
                 <button class="btn btn-secondary" :disabled="tokenState.busy" @click="previewLedgerTokenNow">{{ tokenState.busy && !tokenState.preview ? '解析中…' : '1. 解析预览' }}</button>
                 <button class="btn btn-primary" :disabled="!tokenState.preview || tokenState.busy" @click="applyLedgerTokenNow">2. 确认恢复到本设备</button>
               </div>
+            </div>
+
+            <div v-else-if="tokenState.tab === 'sync'">
+              <div class="banner-note info" style="margin-bottom:12px">
+                <div>开启后：三台设备填<strong>同一个同步地址 + 同一同步口令</strong>，每次新增/删除都会在你的浏览器里<strong>先用 AES-GCM 端到端加密</strong>再上传，云端只存密文，看不到你的产品、份额和金额；其他设备打开或切回前台时自动按条目合并（不会整份覆盖丢账）。同步口令由你自设，忘记无法找回。</div>
+              </div>
+              <div class="form-item" style="margin-bottom:10px">
+                <label>同步服务地址（Cloudflare Worker 地址，例如 https://navpulse-sync.xxx.workers.dev）</label>
+                <input class="input mono" v-model="syncState.endpoint" placeholder="https://navpulse-sync.你的子域.workers.dev" :disabled="syncState.busy" />
+              </div>
+              <div class="form-item" style="margin-bottom:10px">
+                <label>同步口令（所有设备必须一致，至少 6 位；建议字母+数字）</label>
+                <input class="input" type="password" v-model="syncState.passphrase" placeholder="设置一个只有你和家人知道的同步口令" autocomplete="new-password" :disabled="syncState.busy" />
+              </div>
+              <div v-if="syncState.enabled" class="banner-note" style="margin-bottom:10px;background:rgba(29,138,99,.08)">
+                <div>
+                  <strong>多端自动同步已开启</strong>
+                  <div class="small" style="margin-top:4px">最近同步：{{ syncState.lastSyncAt ? syncState.lastSyncAt.replace('T',' ').slice(0,19) : '尚未同步' }} · 云端版本 rev={{ syncState.rev || 0 }}</div>
+                  <div v-if="syncState.lastError" class="small" style="color:#C8372D;margin-top:4px">最近错误：{{ syncState.lastError }}</div>
+                </div>
+              </div>
+              <div class="inline-actions">
+                <button v-if="!syncState.enabled" class="btn btn-primary" :disabled="syncState.busy" @click="enableSyncNow">{{ syncState.busy ? '正在连接并加密同步…' : '开启自动同步' }}</button>
+                <template v-else>
+                  <button class="btn btn-secondary" :disabled="syncState.busy" @click="manualSyncNow">{{ syncState.busy ? '同步中…' : '立即同步' }}</button>
+                  <button class="btn btn-ghost" :disabled="syncState.busy" @click="disableSyncNow">关闭自动同步</button>
+                </template>
+              </div>
+              <p class="small muted" style="margin-top:12px;line-height:1.7">如果还没有同步服务地址：项目仓库 <span class="mono">sync-worker/</span> 里已备好 Cloudflare Worker 代码与说明（登录一次 Cloudflare 免费部署，个人三端免费额度足够）；没配置前可继续用「1. 复制账本口令」手动搬运，或用上面的「导出/导入备份」。</p>
             </div>
 
             <div v-else>

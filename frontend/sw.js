@@ -2,11 +2,11 @@
  * 原则：金融净值与代码永远“联网优先（network-first）”，在线时绝不展示旧净值或旧代码；
  * 仅对不常变的 vendor 库和图标使用 cache-first；完全断网时才回退缓存外壳与最近快照，确保能打开自己的账本。
  */
-const CACHE_VER = "navpulse-cache-v2027-01-01-04";
+const CACHE_VER = "navpulse-cache-v2027-01-01-05";
 const CORE_SHELL = [
   "./", "./index.html", "./manifest.webmanifest",
   "./css/style.css", "./css/motion.css", "./css/overrides.css",
-  "./js/app.js", "./js/api.js", "./js/domain.js", "./js/motion.js",
+  "./js/app.js", "./js/api.js", "./js/domain.js", "./js/motion.js", "./js/sync_core.js",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",
 ];
 
