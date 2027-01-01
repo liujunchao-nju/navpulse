@@ -15,16 +15,22 @@ export function createToastManager(state) {
   }
 
   function push(type, text, options = {}) {
+    const textStr = String(text || '');
+    // 相同文本短时间去重（复用原条目不重复刷屏）
+    const dup = state.toasts.find((t) => t.text === textStr);
+    if (dup) {
+      remove(dup.id);
+    }
     const id = nextToastId++;
-    const life = options.life || (options.onAction ? 8000 : 3800);
-    const item = { id, type: type || 'info', text: String(text || ''), actionLabel: options.actionLabel || '' };
+    const life = options.life || (options.onAction ? 8000 : 2800);
+    const item = { id, type: type || 'info', text: textStr, actionLabel: options.actionLabel || '' };
     if (options.onAction) actions.set(id, options.onAction);
     state.toasts.push(item);
 
-    // 最多保留 4 条避免刷屏
-    while (state.toasts.length > 4) {
-      const oldest = state.toasts[0];
-      if (oldest) remove(oldest.id); else break;
+    // 最多同时保留 2 条不打断手边操作；优先移除不带动作按钮的普通提示，保护「撤销」入口
+    while (state.toasts.length > 2) {
+      const victim = state.toasts.find((t) => !t.actionLabel) || state.toasts[0];
+      if (victim) remove(victim.id); else break;
     }
 
     if (life > 0) {

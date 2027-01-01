@@ -229,6 +229,12 @@ export function createAppRuntime(deps = {}) {
       this._applyThemeDom();
     },
 
+    setTheme(mode) {
+      this.state.theme = mode === 'dark' ? 'dark' : 'light';
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(LS_PREFS_KEY, JSON.stringify({ theme: this.state.theme, hideAmounts: this.state.hideAmounts })); } catch (e) {}
+      this._applyThemeDom();
+    },
+
     toggleHideAmounts() {
       this.state.hideAmounts = !this.state.hideAmounts;
       try { if (typeof localStorage !== 'undefined') localStorage.setItem(LS_PREFS_KEY, JSON.stringify({ theme: this.state.theme, hideAmounts: this.state.hideAmounts })); } catch (e) {}
@@ -553,6 +559,14 @@ export function createAppRuntime(deps = {}) {
       if (didChange && syncEnabled && this.syncEngine && this.syncEngine.notifyLocalChange) {
         this.syncEngine.notifyLocalChange();
       }
+      // 自选变化时若本机已开启推送，静默更新云端订阅代码清单（不触发权限弹窗）
+      if (didChange && this.state.push && this.state.push.subscribed) {
+        if (this._pushSyncTimer) clearTimeout(this._pushSyncTimer);
+        this._pushSyncTimer = setTimeout(() => {
+          this._pushSyncTimer = null;
+          this._syncPushCodesSilent().catch(() => {});
+        }, 3000);
+      }
       if (didChange || !skipReload) {
         if (!skipReload) await this.loadAll({ silent: true });
       }
@@ -614,7 +628,7 @@ export function createAppRuntime(deps = {}) {
       return this.addCandidate(exact);
     },
 
-    async addCandidate(cand, { openTxAfter = false } = {}) {
+    async addCandidate(cand, { openTxAfter = false, silent = false } = {}) {
       if (!cand) return false;
       let pk = cand.provider_key || '';
       if (!pk || pk.indexOf(':') < 0) {
@@ -651,7 +665,7 @@ export function createAppRuntime(deps = {}) {
       await this.loadAll({ silent: true });
       if (openTxAfter) {
         this.openTxModal({ provider_key: pk, title: cand.title, unit_kind: cand.unit_kind, asset_type: cand.asset_type });
-      } else {
+      } else if (!silent) {
         this.toast('ok', `已添加「${cand.title || pk}」到自选，自动净值更新已开启`, {
           actionLabel: '记一笔', life: 7000,
           onAction: () => this.openTxModal({ provider_key: pk, title: cand.title, unit_kind: cand.unit_kind, asset_type: cand.asset_type }),
@@ -1691,6 +1705,21 @@ export function createAppRuntime(deps = {}) {
         this.state.push.subscribed = false;
         this.toast('ok', '已关闭本设备的净值推送通知');
       } catch (e) { this.toast('error', '关闭推送失败：' + (e.message || e)); }
+    },
+
+    async _syncPushCodesSilent() {
+      if (typeof navigator === 'undefined' || !navigator.serviceWorker) return;
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (!sub) return;
+      const codes = (this.state.watchlist || []).map((pk) => {
+        const w = (this.state.watchlistItems || []).find((x) => x.provider_key === pk);
+        return { code: (w && w.code_label) || String(pk).split(':')[1] || '', provider: String(pk).split(':')[0] };
+      }).filter((x) => x.code && x.code.length >= 2);
+      await fetch(this.market.syncApiBase + '/api/push/subscribe', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription: sub.toJSON ? sub.toJSON() : sub, codes: codes.slice(0, 100) }),
+      });
     },
 
     async sendTestPush() {

@@ -68,7 +68,7 @@ const trendOption = computed(() => {
   return {
     tooltip: { trigger: 'axis', valueFormatter: (v) => '¥' + Number(v || 0).toFixed(2) },
     xAxis: { type: 'category', data: dates, boundaryGap: false },
-    yAxis: { type: 'value', scale: true, axisLabel: { formatter: (v) => '¥' + v } },
+    yAxis: { type: 'value', scale: true, axisLabel: { formatter: (v) => '¥' + (Math.abs(v) < 100 ? Number(v).toFixed(2) : Math.round(v)) } },
     series: [{
       name: '当日区间收益（元）', type: 'line', data: gains, smooth: 0.25, symbol: 'circle', symbolSize: 5, showSymbol: false,
       lineStyle: { width: 2.4, color: '#C8372D' }, itemStyle: { color: '#C8372D' },
@@ -241,11 +241,6 @@ const selectedDayHoldings = computed(() => {
       </transition>
     </section>
 
-    <!-- Cost fallback gentle hint -->
-    <div v-if="Number(totals.cost_fallback_count || 0) > 0" class="notice-banner notice-info">
-      <AppIcon name="info" :size="15" />
-      <span>有 {{ totals.cost_fallback_count }} 项持仓暂未获取到最新净值，暂按成本显示（非真实盈亏）。可在「持仓」里补录净值。</span>
-    </div>
 
     <!-- 3 KPI cards -->
     <section class="kpi-grid">

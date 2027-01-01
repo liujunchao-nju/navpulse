@@ -34,14 +34,22 @@ if (manifestBuf) {
       for (const g of Object.values(manifest.cross_section || {})) {
         for (const p of (g.parts || [])) paths.add(p);
       }
-      // 曲线桶只镜像有内容的桶（若超过 120 个文件则只镜像 manifest 中非空桶，控制在合理规模）
+      // 曲线桶只镜像有内容的桶（非空哈希对应的桶文件）
       for (const [b, h] of Object.entries((manifest.curve_buckets && manifest.curve_buckets.hashes) || {})) {
         if (h) paths.add(`curves/${b}.json`);
       }
+      // 倒排搜索分片：镜像 char 0..63 与 row 块（cp 块在缺失时 marketStore 已做 404 降级），保证同源兜底时搜索也可用
+      const searchMeta = manifest.search_index || {};
+      const blockSize = Number(searchMeta.block_size || 1000) || 1000;
+      const rowBlocks = Math.min(80, Math.ceil(Number(searchMeta.count || 0) / blockSize));
+      if (searchMeta.hash && rowBlocks > 0) {
+        for (let b = 0; b < 64; b++) paths.add(`search/char/${b}.json`);
+        for (let i = 0; i < rowBlocks; i++) paths.add(`search/rows/${i}.json`);
+      }
       const list = Array.from(paths);
       let ok = 0;
-      for (let i = 0; i < list.length; i += 6) {
-        const batch = list.slice(i, i + 6);
+      for (let i = 0; i < list.length; i += 10) {
+        const batch = list.slice(i, i + 10);
         await Promise.all(batch.map(async (rel) => {
           const buf = await getBuf(primaryBase + rel + (manifest.version ? '?v=' + encodeURIComponent(manifest.version) : ''), 15000);
           if (!buf) return;

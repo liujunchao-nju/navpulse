@@ -42,7 +42,7 @@ async function addAndSelect(c) {
     return;
   }
   if (!app.state.watchlist.includes(pk)) {
-    await app.addCandidate(c, { openTxAfter: false });
+    await app.addCandidate(c, { openTxAfter: false, silent: true });
   }
   // addCandidate may have reset txDraft if openTxAfter true — we passed false, so txDraft is intact; re-select into current txDraft
   app.chooseTxCandidate(Object.assign({}, c, { provider_key: pk }));

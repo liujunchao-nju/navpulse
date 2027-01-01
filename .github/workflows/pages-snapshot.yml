@@ -11,6 +11,7 @@ on:
       - "package.json"
       - "package-lock.json"
       - "vite.config.mjs"
+      - "scripts/fetch_fallback_data.mjs"
       - ".github/workflows/pages-snapshot.yml"
   schedule:
     # 每天北京时间 08:23 仅把我们云端已生成的公开分片镜像一份到 GitHub Pages 作灾备兜底（不抓取任何外部银行接口）
