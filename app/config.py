@@ -27,6 +27,13 @@ DOMAIN_MIN_INTERVAL = {
     "fundcomapi.tiantianfunds.com": 0.5,
     "fundsuggest.eastmoney.com": 0.6,
     "qt.gtimg.cn": 0.4,
+    # 工行披露网关对频率敏感，强制 >=3 秒串行间隔，带浏览器 Referer
+    "papi.icbc.com.cn": 3.0,
+    "www.icbc.com.cn": 2.5,
+    "www.icbc-ltd.com": 2.5,
+    # 招行公开查询平台
+    "cfweb.paas.cmbchina.com": 1.0,
+    "finprod.paas.cmbchina.com": 1.0,
 }
 
 # 示例观察池（公开代码，非推荐；快照脚本和一键演示账本默认使用，可在 UI 自行增删）

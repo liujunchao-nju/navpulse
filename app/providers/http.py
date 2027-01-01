@@ -11,9 +11,14 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+import ssl
+
 import httpx
 
 from ..config import DOMAIN_MIN_INTERVAL, RAW_DIR
+
+# 工行等部分国有大行网关仍使用 TLS 旧版重协商，OpenSSL 3 默认禁用（Windows curl/浏览器可正常访问）
+_LEGACY_TLS_SUFFIXES = ("icbc.com.cn", "icbc-ltd.com", "95588.com.cn")
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -45,17 +50,32 @@ class RateLimiter:
 _limiter = RateLimiter()
 
 
-def _client(allow_redirects: bool = True) -> httpx.Client:
+def _legacy_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    # SSL_OP_LEGACY_SERVER_CONNECT = 0x00000004（OpenSSL 3 允许服务端发起旧版重协商）
+    ctx.options |= getattr(ssl, "SSL_OP_LEGACY_SERVER_CONNECT", 0x4)
+    try:
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=1")
+    except ssl.SSLError:
+        pass
+    return ctx
+
+
+def _client(allow_redirects: bool = True, legacy_tls: bool = False) -> httpx.Client:
     # 默认直连境内数据源（trust_env=False），避免本机 Clash/海外节点触发 WAF 412；
     # 用户若部署在必须走代理的环境，可显式设置 NAVPULSE_PROXY_URL。
     proxy = os.environ.get("NAVPULSE_PROXY_URL") or None
+    kwargs = {}
+    if legacy_tls:
+        kwargs["verify"] = _legacy_ssl_context()
     return httpx.Client(
         trust_env=False,
         proxy=proxy,
-        timeout=httpx.Timeout(20.0, connect=10.0),
+        timeout=httpx.Timeout(25.0, connect=12.0),
         headers={"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"},
         follow_redirects=allow_redirects,
         max_redirects=5,
+        **kwargs,
     )
 
 
@@ -97,7 +117,8 @@ def request_text(
     interval = min_interval if min_interval is not None else DOMAIN_MIN_INTERVAL.get(host, 0.5)
     last_err: Exception | None = None
 
-    with _client(allow_redirects=allow_redirects) as client:
+    legacy_tls = host.endswith(_LEGACY_TLS_SUFFIXES)
+    with _client(allow_redirects=allow_redirects, legacy_tls=legacy_tls) as client:
         for attempt in range(retries + 1):
             _limiter.wait(host, interval)
             t0 = time.perf_counter()
