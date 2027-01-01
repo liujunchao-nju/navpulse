@@ -6,6 +6,10 @@ compatibility_date = "2026-12-01"
 binding = "VAULT"
 id = "15b0ad9e39b842338ae6cb4a1091fe13"
 
+[[kv_namespaces]]
+binding = "SHARDS_KV"
+id = "8995787ef7c0425886c2855d2add96c6"
+
 [[d1_databases]]
 binding = "SYNC_DB"
 database_name = "navpulse-sync-v2"

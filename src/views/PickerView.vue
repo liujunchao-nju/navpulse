@@ -140,7 +140,7 @@ const distScale = computed(() => {
           <option value="R5">R5 高风险</option>
         </select>
         <label v-if="isBankTab" class="check-line filter-check">
-          <input type="checkbox" :checked="p.onlyOpen" @change="app.setPickerFilter({ onlyOpen: $event.target.checked })" /> <span>只看当前开放中</span>
+          <input type="checkbox" :checked="p.onlyOpen" @change="app.setPickerFilter({ onlyOpen: $event.target.checked })" /> <span>只看在售 / 近期披露</span>
         </label>
         <label class="check-line filter-check">
           <input type="checkbox" :checked="p.onlyIncome" @change="app.setPickerFilter({ onlyIncome: $event.target.checked })" /> <span>只看万份收益型</span>
@@ -148,7 +148,7 @@ const distScale = computed(() => {
         <button type="button" class="btn btn-sm btn-ghost" @click="resetFilters">重置筛选</button>
       </div>
       <p v-if="isBankTab" class="muted xs filter-hint">
-        {{ p.onlyOpen ? '默认只显示当前披露开放的产品，关闭可查看未开放 / 定期开放产品供持仓跟踪。' : '当前显示全部开放与未开放产品，未开放产品可能暂时无法申购。' }}
+        {{ p.onlyOpen ? '默认只显示近 30 天内有最新净值 / 万份收益披露的在售产品（含节假日预披露）；取消勾选可查看历史全部产品。实际可申购状态以银行 App 为准。' : '当前显示该行全部披露产品（含历史已到期 / 非在售），请结合归属日判断是否仍在售。' }}
       </p>
 
       <!-- Distribution -->
@@ -196,7 +196,7 @@ const distScale = computed(() => {
               <tr>
                 <th>产品名称 / 代码</th>
                 <th>管理人 / 风险</th>
-                <th class="num-r">万份收益</th>
+                <th class="num-r">万份收益 / 单位净值</th>
                 <th class="num-r">7 日年化</th>
                 <th>开放状态 / 归属日</th>
                 <th class="ops-col">操作</th>
@@ -212,7 +212,16 @@ const distScale = computed(() => {
                   </div>
                 </td>
                 <td><div class="small">{{ itemMgr(it) || '—' }}</div><span v-if="it.risk_level" class="badge b-blue" style="margin-top:4px">{{ it.risk_level }}</span></td>
-                <td class="num-r"><div class="strong num">{{ itemWanshou(it) !== undefined && itemWanshou(it) !== null ? fmtNum(itemWanshou(it), 4) : '—' }}</div><div v-if="it.unit_kind !== 'income' && itemNav(it)" class="muted xs">净值 {{ Number(itemNav(it)).toFixed(4) }}</div></td>
+                <td class="num-r">
+                  <template v-if="it.unit_kind === 'income' || (itemWanshou(it) !== undefined && itemWanshou(it) !== null)">
+                    <div class="strong num">{{ fmtNum(itemWanshou(it), 4) }}</div>
+                    <div class="muted xs">万份收益</div>
+                  </template>
+                  <template v-else>
+                    <div class="strong num">{{ itemNav(it) !== undefined && itemNav(it) !== null ? fmtNum(itemNav(it), 4) : '—' }}</div>
+                    <div class="muted xs">单位净值</div>
+                  </template>
+                </td>
                 <td class="num-r"><div class="num" :class="itemY7(it) !== undefined && itemY7(it) !== null ? 'strong up-text' : 'muted'">{{ itemY7(it) !== undefined && itemY7(it) !== null ? fmtNum(itemY7(it)) + '%' : '—' }}</div></td>
                 <td><span class="badge" :class="openStatusInfo(it.open_status).cls">{{ openStatusInfo(it.open_status).label }}</span><div class="muted xs" style="margin-top:4px">归属 {{ itemDate(it) }}</div></td>
                 <td class="ops-col">

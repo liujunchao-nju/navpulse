@@ -1,4 +1,5 @@
 import { runPump } from './lib/runner.js';
+import { processPendingKvImport } from './lib/kvImport.js';
 import { enqueueBootstrap, resolveCodeRoute, executeJobByKind } from './lib/jobs.js';
 import { enqueueJobs, kvGetMany, kvGetJson, kvSetJson } from './lib/store.js';
 
@@ -118,11 +119,16 @@ export default {
     const p = runPump(env, { nowFn: () => Date.now(), maxWallMs: 50000, maxSubrequests: 40 }).catch((e) => {
       console.error('[collector] scheduled pump error:', e && e.stack ? e.stack : e);
     });
+    const imp = processPendingKvImport(env, 2).catch((e) => {
+      console.error('[collector] kv import error:', e && e.stack ? e.stack : e);
+    });
     if (ctx && typeof ctx.waitUntil === 'function') {
       ctx.waitUntil(p);
+      ctx.waitUntil(imp);
       await p; // also await so direct invocation tests / callers can rely on completion
     } else {
       await p;
+      await imp;
     }
   },
 

@@ -1,7 +1,7 @@
 import { kvGet, kvSet, kvGetJson, kvSetJson, recordSourceHealth } from './store.js';
 
 export const DOMAIN_LIMITS = {
-  icbc: 3000,
+  icbc: 450,
   ccb: 2300,
   cmb: 1250,
   bocwm: 1500,

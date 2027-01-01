@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createD1Shim } from './helpers/d1Shim.mjs';
 import { upsertCrossSection } from '../src/lib/store.js';
 import { writeShard, gunzipToString } from '../src/lib/codec.js';
-import { createHttpClient } from '../src/lib/http.js';
+import { createHttpClient, DOMAIN_LIMITS } from '../src/lib/http.js';
 import { runPump } from '../src/lib/runner.js';
 import { enqueueJobs } from '../src/lib/store.js';
 import { getSourceHealthMap } from '../src/lib/store.js';
@@ -76,7 +76,7 @@ test('rate limiter atomic slot reservation guarantees >= min_interval spacing an
     sleepImpl: async (ms) => { orderLog.push(`sleep:${ms}`); },
   });
 
-  for (const [domain, interval] of [['icbc', 3000], ['ccb', 2300], ['cmb', 1250], ['bocwm', 1500], ['fund_em', 600], ['fund_em_web', 800]]) {
+  for (const [domain, interval] of Object.entries(DOMAIN_LIMITS)) {
     const slots = await Promise.all(Array.from({ length: 12 }, () => http.acquireToken(domain)));
     slots.sort((a, b) => a - b);
     assert.equal(new Set(slots).size, slots.length, `${domain} slots unique`);

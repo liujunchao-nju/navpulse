@@ -129,21 +129,42 @@ export async function ensurePeriodicJobs(db, nowMs) {
     kvWrites.push(['cursor:cmb_all_page', String(cur)]);
   }
 
-  // 4. ICBC: catalog + priority/user holdings every 2h; idle-window curve-tail continuation (00:30-07:00).
+  // 4. ICBC: retail catalog + priority/user holdings every 2h; idle-window curve-tail continuation (00:30-07:00).
   if (gate('icbc_cycle', 2 * 3600 * 1000)) {
     const userIcbc = await kvGetJson(db, 'user_codes:icbc', []);
     const priorityCodes = Array.from(new Set([...SEED_ICBC, ...(Array.isArray(userIcbc) ? userIcbc : [])])).slice(0, 40);
     for (const code of priorityCodes) {
       newJobs.push(simpleJob('icbc', 'icbc_nav', `pri_${code}`, { code, pageSize: 300 }, 18, nowMs));
     }
+    const tpRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('icbc_total_pages_retail').first();
+    const totalPages = Math.max(1, Math.min(400, Number(tpRow && tpRow.v || 129) || 129));
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_list_page').first();
     let cur = Number(cRow && cRow.v || 1) || 1;
     for (let k = 0; k < 8; k++) {
       const p = cur;
-      cur = cur % 226 + 1;
-      newJobs.push(simpleJob('icbc', 'icbc_list_page', `p${p}`, { page: p }, 35));
+      cur = cur % totalPages + 1;
+      newJobs.push(simpleJob('icbc', 'icbc_list_page', `retail_p${p}`, { page: p, saleTarget: '2,3,5,6', retailOnly: true, pageSize: 50 }, 35));
     }
     kvWrites.push(['cursor:icbc_list_page', String(cur)]);
+  }
+  // 4.1 工行在售产品最新净值/万份收益轮转刷新：每 15 分钟约 120 只，覆盖全部在售品
+  if (gate('icbc_quote_refresh', 15 * 60 * 1000)) {
+    const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_quote_refresh').first();
+    let lastKey = (cRow && cRow.v) || '';
+    const q = lastKey
+      ? await db.prepare("SELECT provider_key FROM col_cross_section WHERE group_name='icbc' AND json_extract(item_json,'$[10]')='open' AND provider_key > ? ORDER BY provider_key ASC LIMIT 120").bind(lastKey).all()
+      : await db.prepare("SELECT provider_key FROM col_cross_section WHERE group_name='icbc' AND json_extract(item_json,'$[10]')='open' ORDER BY provider_key ASC LIMIT 120").all();
+    let rows = (q && q.results) || [];
+    if (!rows.length && lastKey) {
+      const q2 = await db.prepare("SELECT provider_key FROM col_cross_section WHERE group_name='icbc' AND json_extract(item_json,'$[10]')='open' ORDER BY provider_key ASC LIMIT 120").all();
+      rows = (q2 && q2.results) || [];
+    }
+    for (const row of rows) {
+      const pk = String(row.provider_key || '');
+      const code = pk.slice(pk.indexOf(':') + 1);
+      if (code) newJobs.push(simpleJob('icbc', 'icbc_quote', `rot_${code}`, { code, quoteOnly: true, pageSize: 1 }, 30, nowMs));
+    }
+    if (rows.length) kvWrites.push(['cursor:icbc_quote_refresh', rows[rows.length - 1].provider_key]);
   }
   if (m >= 30 && m < 7 * 60 && gate('icbc_tail', 20 * 60 * 1000)) {
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_curve_tail').first();

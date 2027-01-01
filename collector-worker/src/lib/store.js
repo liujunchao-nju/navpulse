@@ -80,10 +80,8 @@ export function mergeItemArray(existing, patch) {
     out[6] = null;
   }
   const patchHasValue = patch[6] !== null || patch[7] !== null;
-  const todayBjStr = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-  const existingFuture = !!(existing[5] && String(existing[5]) > todayBjStr);
   const dateChanged = !!(patch[5] && existing[5] && String(patch[5]) !== String(existing[5]));
-  if (!patchHasValue && !patch[5] && existing[5] && !existingFuture) {
+  if (!patchHasValue && !patch[5] && existing[5]) {
     // patch has no fresh NAV/wanshou and no date: preserve existing quote fields
     out[4] = existing[4] || patch[4];
     out[5] = existing[5];
@@ -99,10 +97,6 @@ export function mergeItemArray(existing, patch) {
     }
   }
   if (out[4] === 'income') out[6] = null;
-  // 若合并后仍残留未来节假日预披露日期，清空日期与报价字段以免污染截面 as_of 与选品新鲜度
-  if (out[5] && String(out[5]) > todayBjStr) {
-    out[5] = ''; out[6] = null; out[7] = null; out[8] = null;
-  }
   return out;
 }
 

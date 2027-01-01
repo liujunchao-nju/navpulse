@@ -33,6 +33,19 @@ function simpleJob(domain, kind, idTag, payload, priority, nextRunAt) {
   return { id: `${domain}:${kind}:${idTag}`, domain, kind, payload, priority, nextRunAt };
 }
 
+// 在售状态判定：银行理财列表接口不含显式在售标志，以最新披露/估值日期是否在近期窗口内判定“在售/近期活跃”。
+// 窗口同时包容节假日预披露未来日期（如 2027-01-04）与周末/非每日估值产品（如每周披露）。
+function classifyRecencySt(nd, nowMs, windowDays = 14) {
+  const s = String(nd || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return 'closed';
+  const todayStr = bjParts(nowMs || Date.now()).dateStr;
+  const ndMs = Date.parse(s + 'T00:00:00Z');
+  const todayMs = Date.parse(todayStr + 'T00:00:00Z');
+  if (!Number.isFinite(ndMs) || !Number.isFinite(todayMs)) return 'unknown';
+  const diffDays = (todayMs - ndMs) / 86400000;
+  return (diffDays <= windowDays && diffDays >= -windowDays) ? 'open' : 'closed';
+}
+
 // 选择归属日 <= 北京今天 的最新有效披露点（节假日预披露未来日保留在曲线中但不作为当前截面最新值）
 function pickEffectiveLast(points, fallbackLast, nowMs) {
   const todayStr = bjParts(nowMs || Date.now()).dateStr;
@@ -333,6 +346,8 @@ async function handleFundCatalogChunk(payload, ctx) {
   return { parsed: parsed.items.length, pos: absNextPos, done };
 }
 
+const ICBC_RETAIL_SALE_TARGETS = new Set(['2', '3', '5', '6']);
+
 async function handleIcbcListPage(payload, ctx) {
   const { db, http, nowMs } = ctx;
   const page = Math.max(1, Number(payload.page || 1));
@@ -348,33 +363,54 @@ async function handleIcbcListPage(payload, ctx) {
     method: 'POST', jsonBody: body, headers: ICBC_HEADERS, timeoutMs: 15000,
   });
   const parsed = parseIcbcProductList(data);
-  await upsertCrossSection(db, parsed.items, 'icbc', nowMs, { mergeExisting: true });
-  return { page, count: parsed.items.length, total: parsed.total, pages: parsed.pages };
+  // 仅保留个人可购买渠道产品（2 个人 / 3 私银 / 5 专属 / 6 托管），剔除 1 法人、7 法人私募等非零售记录
+  const items = payload.retailOnly === false
+    ? parsed.items
+    : parsed.items.filter((it) => ICBC_RETAIL_SALE_TARGETS.has(String(it.saleTarget || '')));
+  if (items.length) await upsertCrossSection(db, items, 'icbc', nowMs, { mergeExisting: true });
+  if (parsed.pages > 0 && payload.recordPages !== false) {
+    await kvSet(db, 'icbc_total_pages_retail', String(parsed.pages));
+  }
+  return { page, count: items.length, rawCount: parsed.items.length, total: parsed.total, pages: parsed.pages };
 }
 
 async function handleIcbcNav(payload, ctx) {
   const { db, http, nowMs } = ctx;
   const code = String(payload.code || '').trim();
   if (!code) return { skipped: true };
-  const body = { prodId: code, pageIndex: Math.max(1, Number(payload.pageIndex || 1)), pageSize: Math.min(300, Math.max(20, Number(payload.pageSize || 300))) };
+  const quoteOnly = !!payload.quoteOnly;
+  const body = quoteOnly
+    ? { prodId: code, pageIndex: 1, pageSize: 1 }
+    : { prodId: code, pageIndex: Math.max(1, Number(payload.pageIndex || 1)), pageSize: Math.min(300, Math.max(20, Number(payload.pageSize || 300))) };
   const data = await http.requestJson('icbc', `${ICBC_PAPI_BASE}/finance/deposit/consignment/getNetValueList`, {
     method: 'POST', jsonBody: body, headers: ICBC_HEADERS, timeoutMs: 15000,
   });
   const parsed = parseIcbcNavList(data, payload.name || '');
-  await mergeAndSaveCurves(db, [{ providerKey: `icbc:${code}`, type: parsed.uk, points: parsed.points }], nowMs);
+  if (!quoteOnly) {
+    await mergeAndSaveCurves(db, [{ providerKey: `icbc:${code}`, type: parsed.uk, points: parsed.points }], nowMs);
+  }
   const last = pickEffectiveLast(parsed.points, parsed.latest, nowMs);
+  const nd = last.date || '';
+  const st = quoteOnly || payload.reclassifySt !== false ? classifyRecencySt(nd, nowMs) : 'unknown';
   const rec = {
     key: `icbc:${code}`, code, name: parsed.name || code,
     mgr: payload.mgr ? icbcManagerShort(payload.mgr) : (payload.mgrName || ''),
-    uk: parsed.uk, nd: last.date || '',
+    uk: parsed.uk, nd,
     nav: parsed.uk === 'income' ? null : (last.unit_nav ?? null),
     w: parsed.uk === 'income' ? (last.wanshou ?? null) : null,
     y7: parsed.uk === 'income' ? (last.yield7d_pct ?? null) : null,
-    st: 'unknown',
+    st,
   };
   await upsertCrossSection(db, [rec], 'icbc', nowMs, { mergeExisting: true });
+  if (quoteOnly && nd) {
+    // 若该产品已有曲线（持仓/关注），顺带追加最新一点保持曲线不断档；无曲线目录品不建大曲线
+    const pt = parsed.uk === 'income'
+      ? (last.wanshou !== null && last.wanshou !== undefined ? { date: nd, wanshou: last.wanshou, yield7d_pct: last.yield7d_pct ?? null } : null)
+      : (last.unit_nav > 0 ? { date: nd, unit_nav: last.unit_nav } : null);
+    if (pt) await appendPointsToExistingCurves(db, [{ providerKey: `icbc:${code}`, point: pt }], nowMs);
+  }
   await markSynResolved(db, payload.synReq, nowMs);
-  return { code, uk: parsed.uk, points: parsed.points.length };
+  return { code, uk: parsed.uk, points: quoteOnly ? (nd ? 1 : 0) : parsed.points.length, nd, st };
 }
 
 async function fetchCcbListPage(http, page, code = '') {
@@ -397,7 +433,8 @@ async function handleCcbListPage(payload, ctx) {
     const res = await fetchCcbListPage(http, Number(p));
     totalCount += res.items.length;
     if (res.totalPage) lastTotalPage = res.totalPage;
-    await upsertCrossSection(db, res.items, 'ccb', nowMs, { mergeExisting: true });
+    const stamped = res.items.map((it) => Object.assign({}, it, { st: classifyRecencySt(it.nd, nowMs) }));
+    await upsertCrossSection(db, stamped, 'ccb', nowMs, { mergeExisting: true });
     const curvePoints = res.items.filter((it) => it.point).map((it) => ({ providerKey: it.key, point: it.point }));
     await appendPointsToExistingCurves(db, curvePoints, nowMs);
   }
@@ -697,6 +734,7 @@ async function handleTencentKline(payload, ctx) {
 }
 
 const HANDLERS = {
+  icbc_quote: handleIcbcNav,
   fund_val_batch: handleFundValBatch,
   fund_curve: handleFundCurve,
   rank_hb_page: handleRankHbPage,

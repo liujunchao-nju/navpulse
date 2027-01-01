@@ -41,6 +41,8 @@ export function parseIcbcProductList(payload) {
       mgr: icbcManagerShort(enro),
       enroFrid: enro,
       saleTarget: String(r.saleTarget || '').trim(),
+      prodTemplateCode: String(r.prodTemplateCode || '').trim(),
+      pubDate: String(r.pubDate || '').trim(),
       uk: 'nav',
       nd: '',
       nav: null,

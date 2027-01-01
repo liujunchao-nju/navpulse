@@ -30,6 +30,7 @@ export async function runPump(env, options = {}) {
   });
 
   let schedSummary = null;
+  const okProviders = new Set();
   if (options.doSchedule !== false) {
     try {
       schedSummary = await ensurePeriodicJobs(db, nowMs);
@@ -107,13 +108,13 @@ export async function runPump(env, options = {}) {
         stats.byKind[sel.kind] = (stats.byKind[sel.kind] || 0) + 1;
 
         const provider = DOMAIN_PROVIDER_MAP[domain] || domain;
-        if (!isInternal && provider !== 'internal' && domain !== 'tencent') {
-          const openNow = await http.circuitOpenUntil(domain);
-          if (openNow <= nowFn()) {
-            await recordSourceHealth(db, provider, { status: 'ok', message: '最近批次正常' }, nowFn());
+        if (!isInternal && provider && provider !== 'internal') {
+          if (provider === 'tencent') {
+            okProviders.add(provider);
+          } else {
+            const openNow = await http.circuitOpenUntil(domain);
+            if (openNow <= nowFn()) okProviders.add(provider);
           }
-        } else if (domain === 'tencent') {
-          await recordSourceHealth(db, 'tencent', { status: 'ok', message: '腾讯行情正常' }, nowFn());
         }
       } catch (e) {
         if (e instanceof SubrequestBudgetError || (e && e.subrequestBudget)) {
@@ -167,6 +168,10 @@ export async function runPump(env, options = {}) {
   };
 
   await Promise.all(domains.map((d) => runDomainWorker(d)));
+  // 合并写回各来源健康状态：每轮泵每来源最多 1 次 KV 写入，避免批量回填时每任务写一次耗尽 D1 写配额或并发覆盖
+  for (const provider of okProviders) {
+    await recordSourceHealth(db, provider, { status: 'ok', message: provider === 'tencent' ? '腾讯行情正常' : '最近批次正常' }, nowFn());
+  }
   stats.wallMs = Date.now() - wallStart;
   stats.approxCpuMs = Math.round(stats.approxCpuMs * 100) / 100;
   await kvSetJson(db, 'last_pump_stats', stats);

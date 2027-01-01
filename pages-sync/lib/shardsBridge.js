@@ -23,6 +23,23 @@ export async function serveShard(request, env, ctx, pathParam) {
   if (!cleanPath || cleanPath.length > 180 || !/^[A-Za-z0-9_\-./]+$/.test(cleanPath) || cleanPath.includes('..')) {
     return new Response(JSON.stringify({ error: 'invalid_path' }), { status: 400, headers: Object.assign({ 'Content-Type': 'application/json' }, CORS) });
   }
+  // 优先读取 KV 覆盖层（用于 D1 写入配额受限期间的即时发布与应急更新；内容为纯 JSON，metadata.sha 作 ETag 版本）
+  if (env.SHARDS_KV) {
+    try {
+      const kvRes = await env.SHARDS_KV.getWithMetadata('shard:' + cleanPath, 'text');
+      if (kvRes && kvRes.value !== null && kvRes.value !== undefined) {
+        const sha = kvRes.metadata && kvRes.metadata.sha ? String(kvRes.metadata.sha) : '';
+        const etag = sha ? `"${sha}"` : '';
+        if (etag && request.headers.get('If-None-Match') === etag) {
+          return new Response(null, { status: 304, headers: Object.assign({ ETag: etag }, CORS) });
+        }
+        const headers = Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' }, CORS);
+        if (etag) headers.ETag = etag;
+        headers['X-Shard-Source'] = 'kv-overlay';
+        return new Response(kvRes.value, { status: 200, headers });
+      }
+    } catch (e) { /* KV 读取失败时回退 D1 */ }
+  }
   if (!env.SYNC_DB) {
     return new Response(JSON.stringify({ error: 'db_not_bound' }), { status: 503, headers: Object.assign({ 'Content-Type': 'application/json' }, CORS) });
   }

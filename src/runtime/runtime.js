@@ -745,7 +745,7 @@ export function createAppRuntime(deps = {}) {
         p.items = (r.items || []).map((c) => Object.assign({}, c, { ref: c.provider_key, share_code: c.share_code || c.code_label, isWatched: this.state.watchlist.indexOf(c.provider_key) >= 0 }));
         p.total = r.total || 0;
         // 分布统计只对万份收益型做分位（口径纯净）
-        if (p.onlyIncome || p.tab === 'ccb') {
+        if (p.onlyIncome || p.tab === 'ccb' || p.tab === 'icbc') {
           p.dist = await this.market.getDistributionStats({ group, keyword: p.keyword, manager: p.manager, risk_level: p.risk, unit_kind: 'income', only_open: onlyOpen });
         } else p.dist = null;
       } finally {

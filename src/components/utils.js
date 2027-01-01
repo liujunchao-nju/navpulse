@@ -32,9 +32,9 @@ export function tierInfo(tier) {
 }
 
 export function openStatusInfo(s) {
-  if (s === 'open') return { label: '开放中', cls: 'b-ok' };
+  if (s === 'open') return { label: '在售/开放中', cls: 'b-ok' };
   if (s === 'unopen') return { label: '未开放', cls: 'b-muted' };
-  if (s === 'closed') return { label: '已终止', cls: 'b-warn' };
+  if (s === 'closed') return { label: '非在售/历史', cls: 'b-warn' };
   return { label: '以披露为准', cls: 'b-muted' };
 }
 
