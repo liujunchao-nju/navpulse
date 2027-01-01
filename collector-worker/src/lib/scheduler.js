@@ -37,6 +37,10 @@ export async function ensurePeriodicJobs(db, nowMs) {
   const isMorningPeak = m >= 8 * 60 && m < 11 * 60 + 30; // 08:00-11:30 Beijing
   const isHighFreq = isEveningPeak || isMorningPeak;
   const isIdleWindow = m >= 30 && m < 7 * 60 + 30; // 00:30-07:30 Beijing
+  // 银行净值/万份收益每天只披露一次：仅在披露高峰窗口保持高频，其余时段降到小时级，
+  // 避免对未变化数据反复写入耗尽账户级 D1 日写配额。
+  const bankQuoteInterval = isHighFreq ? 20 * 60 * 1000 : 60 * 60 * 1000;
+  const fundValInterval = isHighFreq ? 20 * 60 * 1000 : 60 * 60 * 1000;
 
   const kvWrites = [];
   const newJobs = [];
@@ -51,7 +55,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
   };
 
   // 1. Fund cross-section batch: every ~20 min. High-freq windows prioritize active/user pool; idle also catalog chunks.
-  if (gate('fund_val', 20 * 60 * 1000)) {
+  if (gate('fund_val', fundValInterval)) {
     const userFunds = await kvGetJson(db, 'user_codes:fund', []);
     const activeCodes = Array.from(new Set([...SEED_FUNDS, ...(Array.isArray(userFunds) ? userFunds : [])])).filter((c) => /^\d{6}$/.test(c));
     for (const chunk of chunkArray(activeCodes, 200)) {
@@ -86,7 +90,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
   }
 
   // 2. CCB NLC165 cross-section pages: every ~40 min, 4 small jobs x 3 pages (REC_IN_PAGE=20) -> >=400 pages/day full coverage.
-  if (gate('ccb_list', 40 * 60 * 1000)) {
+  if (gate('ccb_list', isHighFreq ? 20 * 60 * 1000 : 90 * 60 * 1000)) {
     const tpRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('ccb_total_page').first();
     const totalPages = Math.max(1, Math.min(500, Number(tpRow && tpRow.v || 410) || 410));
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:ccb_list_page').first();
@@ -139,7 +143,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
     kvWrites.push(['cursor:ccb_nlcq11', JSON.stringify({ selIdx, page })]);
   }
   // 2.2 CCB 在售产品多区间折算年化轮转刷新：每 15 分钟 30 只（每批 3 只），约 22 小时滚完 2,599 只在售池
-  if (gate('ccb_quote_refresh', 15 * 60 * 1000)) {
+  if (gate('ccb_quote_refresh', bankQuoteInterval)) {
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:ccb_quote_refresh').first();
     const lastKey = (cRow && cRow.v) || '';
     const q = lastKey
@@ -168,7 +172,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
   }
 
   // 3. CMB finprod cross-section: open status='1' every 60 min; full status='0' cursor in low-peak hours.
-  if (gate('cmb_open', 60 * 60 * 1000)) {
+  if (gate('cmb_open', isHighFreq ? 30 * 60 * 1000 : 120 * 60 * 1000)) {
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:cmb_open_page').first();
     let cur = Number(cRow && cRow.v || 1) || 1;
     const totalPages = 52;
@@ -209,7 +213,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
     kvWrites.push(['cursor:icbc_list_page', String(cur)]);
   }
   // 4.1 工行在售产品最新净值/万份收益轮转刷新：每 15 分钟约 120 只，覆盖全部在售品
-  if (gate('icbc_quote_refresh', 15 * 60 * 1000)) {
+  if (gate('icbc_quote_refresh', bankQuoteInterval)) {
     const cRow = await db.prepare('SELECT v FROM col_kv WHERE k = ?').bind('cursor:icbc_quote_refresh').first();
     let lastKey = (cRow && cRow.v) || '';
     const q = lastKey
