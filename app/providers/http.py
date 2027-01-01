@@ -18,7 +18,7 @@ import httpx
 from ..config import DOMAIN_MIN_INTERVAL, RAW_DIR
 
 # 工行等部分国有大行网关仍使用 TLS 旧版重协商，OpenSSL 3 默认禁用（Windows curl/浏览器可正常访问）
-_LEGACY_TLS_SUFFIXES = ("icbc.com.cn", "icbc-ltd.com", "95588.com.cn")
+_LEGACY_TLS_SUFFIXES = ("icbc.com.cn", "icbc-ltd.com", "95588.com.cn", "ccb.com", "ccb.cn", "ccbwm.com")
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
