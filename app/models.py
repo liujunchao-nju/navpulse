@@ -110,18 +110,18 @@ class MarketQuote(Base, TenantScoped):
 
 
 class BalanceSnapshot(Base, TenantScoped):
-    """余额制资产（活期本金/定期账面总额/手动估值理财）的账面余额快照。"""
+    """用户显式录入的手工余额快照（锚点校准），按账户隔离。余额型交易自动产生的余额不重复落表，统一由流水重放得出。"""
     __tablename__ = "balance_snapshots"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "instrument_id", "snapshot_date", name="uq_bal_tenant_inst_date"),
+        UniqueConstraint("tenant_id", "instrument_id", "account_id", "snapshot_date", name="uq_bal_tenant_inst_acct_date"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False)
-    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
+    account_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False, index=True)  # 0 表示未指定账户
     snapshot_date: Mapped[date] = mapped_column(Date, nullable=False)
-    balance: Mapped[float] = mapped_column(Float, nullable=False)  # 账面总额（元），定期可含息或纯本金由 note 注明
-    flow_amount: Mapped[float] = mapped_column(Float, default=0.0)  # 当日净本金存取（存入为正、取出为负；纯收益结转填 0）
+    balance: Mapped[float] = mapped_column(Float, nullable=False)
+    flow_amount: Mapped[float] = mapped_column(Float, default=0.0)
     note: Mapped[str] = mapped_column(String(255), default="")
 
 
@@ -146,7 +146,10 @@ class QuotaSnapshot(Base, TenantScoped):
 class Transaction(Base, TenantScoped):
     """份额类资产流水与申赎确认状态机。"""
     __tablename__ = "transactions"
-    __table_args__ = (Index("ix_tx_tenant_inst_status", "tenant_id", "instrument_id", "status"),)
+    __table_args__ = (
+        Index("ix_tx_tenant_inst_status", "tenant_id", "instrument_id", "status"),
+        UniqueConstraint("tenant_id", "external_ref", name="uq_tx_tenant_extref"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)
@@ -164,7 +167,7 @@ class Transaction(Base, TenantScoped):
     fee: Mapped[float] = mapped_column(Float, default=0.0)
     net_amount: Mapped[float] = mapped_column(Float, default=0.0)       # BUY 总支出(含费) / SELL 实收 / DIVIDEND 现金分红
     note: Mapped[str] = mapped_column(String(255), default="")
-    external_ref: Mapped[str] = mapped_column(String(80), default="", index=True)  # 导入去重幂等键
+    external_ref: Mapped[str] = mapped_column(String(80), default="", nullable=False)  # 全局唯一幂等键（自动生成 uuid 或导入哈希）
     is_transfer: Mapped[bool] = mapped_column(Boolean, default=False)  # 内部划转：不计外部申赎现金流（防假盈亏）
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 

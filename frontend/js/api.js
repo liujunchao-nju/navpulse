@@ -34,6 +34,7 @@
   function defaultLocalState() {
     return {
       version: 1,
+      _rev: 0,
       accounts: [],
       watchlist: [],
       instruments_extra: [],
@@ -49,6 +50,89 @@
       next_id: 1,
       meta_overrides: {},
     };
+  }
+
+  function allocId(s) {
+    var id = Number(s.next_id) || 1;
+    s.next_id = id + 1;
+    return id;
+  }
+
+  function cleanSettings(s) {
+    s = s || {};
+    return {
+      theme: s.theme !== undefined && s.theme !== null ? s.theme : "light",
+      color_scheme: s.color_scheme !== undefined && s.color_scheme !== null ? s.color_scheme : "cn",
+      notify_channel: "inapp",
+    };
+  }
+
+  function normDateIso(v) {
+    if (v === null || v === undefined) return "";
+    var s = String(v).trim().replace(/[年月/.]/g, "-").replace(/日/g, "");
+    var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (m) {
+      var mm = pad(Number(m[2])), dd = pad(Number(m[3]));
+      if (Number(m[2]) < 1 || Number(m[2]) > 12 || Number(m[3]) < 1 || Number(m[3]) > 31) return "";
+      return m[1] + "-" + mm + "-" + dd;
+    }
+    var m8 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (m8) return m8[1] + "-" + m8[2] + "-" + m8[3];
+    return "";
+  }
+
+  function parseCsvRecords(text) {
+    var s = String(text || "");
+    if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
+    var rows = [], row = [], field = "", inQuotes = false;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else field += ch;
+      } else {
+        if (ch === '"') inQuotes = true;
+        else if (ch === ",") { row.push(field); field = ""; }
+        else if (ch === "\r") {
+          if (s[i + 1] === "\n") i++;
+          row.push(field); rows.push(row); row = []; field = "";
+        } else if (ch === "\n") {
+          row.push(field); rows.push(row); row = []; field = "";
+        } else field += ch;
+      }
+    }
+    if (field !== "" || row.length > 0) { row.push(field); rows.push(row); }
+    return rows.filter(function (r) {
+      return r.some(function (c) { return String(c).trim() !== ""; });
+    });
+  }
+
+  function parseCsvNum(v, label, defaultVal) {
+    if (v === null || v === undefined || String(v).trim() === "") return defaultVal;
+    var cleaned = String(v).replace(/[,，\s]/g, "");
+    if (cleaned === "") return defaultVal;
+    var n = Number(cleaned);
+    if (!isFinite(n)) throw new Error((label || "数值") + "格式无效：" + v);
+    return n;
+  }
+
+  function hashSig(str) {
+    var h = 2166136261 >>> 0;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return ("00000000" + h.toString(16)).slice(-8);
+  }
+
+  function resolveSide(raw) {
+    if (raw === null || raw === undefined || String(raw).trim() === "") return "BUY";
+    var s = String(raw).trim(), u = s.toUpperCase();
+    var map = { BUY: "BUY", SELL: "SELL", DIVIDEND: "DIVIDEND" };
+    if (map[u]) return map[u];
+    if (s === "买入" || s === "申购") return "BUY";
+    if (s === "卖出" || s === "赎回") return "SELL";
+    if (s === "分红" || s === "现金分红") return "DIVIDEND";
+    throw new Error("无法识别方向: " + raw);
   }
 
   var Api = {
@@ -135,18 +219,44 @@
       localStorage.setItem(LS_KEY, JSON.stringify(this.state));
     },
     _nextId: function () {
-      var id = this.state.next_id || 1;
-      this.state.next_id = id + 1;
-      return id;
+      return allocId(this.state);
+    },
+    _mutateLocal: function (mutatorFn) {
+      var prevState = this.state;
+      var fresh = this._loadLocal();
+      this.state = fresh;
+      try {
+        var result = mutatorFn(fresh);
+        fresh._rev = (Number(fresh._rev) || 0) + 1;
+        this._saveLocal();
+        return result;
+      } catch (e) {
+        try { this.state = this._loadLocal(); } catch (err) { this.state = prevState; }
+        throw e;
+      }
+    },
+    _runLocal: function (fn) {
+      var self = this;
+      return Promise.resolve().then(function () { return self._mutateLocal(fn); });
     },
 
-    // 供界面给任何资产/持仓取唯一引用
+    // 供界面给任何资产/持仓取唯一引用：live 返回数字库主键，static 返回 provider_key
     refOf: function (obj) {
       if (!obj) return null;
-      if (obj.ref !== undefined && obj.ref !== null) return obj.ref;
-      if (obj.instrument_key) return obj.instrument_key;
-      if (obj.provider_key) return obj.provider_key;
-      return obj.db_id || obj.instrument_id || obj.id;
+      function toNumId(v) {
+        if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+        if (typeof v === "number") return isFinite(v) ? v : null;
+        if (typeof v === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) { var n = Number(v); return isFinite(n) ? n : null; }
+        return null;
+      }
+      if (this.mode === "live") {
+        var cands = obj.side !== undefined
+          ? [obj.db_id, obj.instrument_id, obj.id]
+          : [obj.db_id, obj.id, obj.instrument_id, obj.ref];
+        for (var i = 0; i < cands.length; i++) { var n = toNumId(cands[i]); if (n !== null) return n; }
+        return obj.provider_key || obj.instrument_key || obj.ref || obj.instrument_id || obj.id || obj.uid || null;
+      }
+      return obj.provider_key || obj.instrument_key || obj.uid || obj.id || obj.ref || obj.instrument_id || null;
     },
 
     // 快照/本地内存状态快照（用于无损撤销）
@@ -171,10 +281,21 @@
         map[it.provider_key] = c;
       });
       (st.instruments_extra || []).forEach(function (it) {
-        var pm = Object.assign({}, st.custom_navs[it.provider_key] || {});
-        if (it.price_map) Object.assign(pm, it.price_map);
-        var inc = Object.assign({}, st.custom_incomes[it.provider_key] || {});
-        map[it.provider_key] = Object.assign({}, it, { id: it.provider_key, price_map: pm, income_map: inc, watchlisted: st.watchlist.indexOf(it.provider_key) >= 0 });
+        if (!it.provider_key) return;
+        if (map[it.provider_key]) {
+          // 已在公开快照里的产品：保留快照字段与行情优先级，快照缺失的历史日期可由本地副本补充
+          var base = map[it.provider_key];
+          base.price_map = Object.assign({}, it.price_map || {}, base.price_map);
+          base.income_map = Object.assign({}, it.income_map || {}, base.income_map);
+          if (!base.channel_org && it.channel_org) base.channel_org = it.channel_org;
+          return;
+        }
+        map[it.provider_key] = Object.assign({}, it, {
+          id: it.provider_key,
+          price_map: Object.assign({}, it.price_map || {}),
+          income_map: Object.assign({}, it.income_map || {}),
+          watchlisted: st.watchlist.indexOf(it.provider_key) >= 0,
+        });
       });
       // 合并用户在 localStorage 手动补录的净值
       Object.keys(st.custom_navs || {}).forEach(function (k) {
@@ -219,6 +340,7 @@
       pres.positions.forEach(function (p) {
         p.ref = p.instrument_id; // static 模式下 position.ref = provider_key
         p.db_id = p.instrument_id;
+        p.provider_key = p.instrument_id;
         p.metrics = metricsMap[p.instrument_id] || {};
       });
       var watchlistMetrics = insts.filter(function (i) { return st.watchlist.indexOf(i.provider_key) >= 0; }).map(function (i) {
@@ -264,56 +386,87 @@
     },
     addAccount: function (p) {
       if (this.mode === "live") return this._req("POST", "api/accounts", p);
-      var ex = this.state.accounts.find(function (a) { return a.name === p.name; });
-      if (ex) return Promise.resolve(ex);
-      var a = Object.assign({ id: this._nextId(), account_type: "mixed", note: "" }, p);
-      this.state.accounts.push(a);
-      this._saveLocal();
-      return Promise.resolve(a);
+      var self = this;
+      return this._runLocal(function (s) {
+        var ex = s.accounts.find(function (a) { return a.name === p.name; });
+        if (ex) return ex;
+        var a = Object.assign({ account_type: "mixed", note: "" }, p, { id: allocId(s) });
+        s.accounts.push(a);
+        return a;
+      });
     },
 
     listInstruments: function () {
       if (this.mode === "live") return this._req("GET", "api/instruments");
+      var anchor = todayIso();
       return Promise.resolve(this._localInstrumentsFull().map(function (i) {
         var o = {};
         Object.keys(i).forEach(function (k) { if (k !== "price_map" && k !== "income_map") o[k] = i[k]; });
+        o.metrics = Domain.computeInstrumentMetrics(i, anchor);
         return o;
       }));
     },
     addInstrument: function (p) {
+      p = p || {};
       if (this.mode === "live") return this._req("POST", "api/instruments", p);
-      return this.quickAdd(p.name || p.fund_code || p.share_code, p.channel_org || "");
+      var self = this;
+      return this._runLocal(function (s) {
+        var assetType = p.asset_type || "fund";
+        var unitKind = p.unit_kind || (assetType === "money_fund" ? "income" : (assetType === "fixed_deposit" || assetType === "demand_deposit" ? "balance" : "nav"));
+        var name = p.name || p.share_code || p.fund_code || "未命名产品";
+        var fc = p.fund_code || (assetType === "fund" && /^\d{6}$/.test(p.share_code || "") ? p.share_code : "");
+        var key = p.provider_key || ("manual:" + (p.share_code || p.name || "item") + ":" + allocId(s));
+        var watchlisted = p.watchlisted !== false;
+        var obj = {
+          id: key, ref: key, provider_key: key,
+          asset_type: assetType, unit_kind: unitKind, name: name,
+          share_code: p.share_code || "", fund_code: fc,
+          channel_org: p.channel_org || "", manager_org: p.manager_org || "",
+          confirm_t: p.confirm_t !== undefined && p.confirm_t !== null ? Number(p.confirm_t) : 1,
+          risk_level: p.risk_level || "", provider: p.provider || "manual",
+          currency: p.currency || "CNY", watchlisted: watchlisted,
+          term_text: p.term_text || "",
+          meta: Object.assign({}, p.meta || {}),
+          price_map: Object.assign({}, p.price_map || {}), income_map: Object.assign({}, p.income_map || {}),
+          series: [], metrics: {},
+        };
+        s.instruments_extra.push(obj);
+        if (watchlisted && s.watchlist.indexOf(key) < 0) s.watchlist.push(key);
+        return obj;
+      });
     },
     updateInstrument: function (ref, patch) {
       if (this.mode === "live") return this._req("PATCH", "api/instruments/" + encodeURIComponent(ref), patch);
-      var st = this.state, key = String(ref);
-      var wi = st.watchlist.indexOf(key);
-      if (patch.watchlisted === true && wi < 0) st.watchlist.push(key);
-      if (patch.watchlisted === false && wi >= 0) st.watchlist.splice(wi, 1);
-      var extra = st.instruments_extra.find(function (i) { return i.provider_key === key; });
-      st.meta_overrides = st.meta_overrides || {};
-      if (patch.monitor_quota !== undefined || patch.quota_threshold !== undefined || patch.maturity_date !== undefined) {
-        st.meta_overrides[key] = st.meta_overrides[key] || {};
-        if (patch.monitor_quota !== undefined) st.meta_overrides[key].monitor_quota = patch.monitor_quota;
-        if (patch.quota_threshold !== undefined) st.meta_overrides[key].quota_threshold = patch.quota_threshold;
-        if (patch.maturity_date !== undefined) st.meta_overrides[key].maturity_date = patch.maturity_date;
-      }
-      if (extra) {
-        ["name", "channel_org", "confirm_t", "risk_level", "term_text"].forEach(function (f) { if (patch[f] !== undefined) extra[f] = patch[f]; });
-      }
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        var key = String(ref);
+        var wi = s.watchlist.indexOf(key);
+        if (patch.watchlisted === true && wi < 0) s.watchlist.push(key);
+        if (patch.watchlisted === false && wi >= 0) s.watchlist.splice(wi, 1);
+        var extra = s.instruments_extra.find(function (i) { return i.provider_key === key; });
+        s.meta_overrides = s.meta_overrides || {};
+        if (patch.monitor_quota !== undefined || patch.quota_threshold !== undefined || patch.maturity_date !== undefined) {
+          s.meta_overrides[key] = s.meta_overrides[key] || {};
+          if (patch.monitor_quota !== undefined) s.meta_overrides[key].monitor_quota = patch.monitor_quota;
+          if (patch.quota_threshold !== undefined) s.meta_overrides[key].quota_threshold = patch.quota_threshold;
+          if (patch.maturity_date !== undefined) s.meta_overrides[key].maturity_date = patch.maturity_date;
+        }
+        if (extra) {
+          ["name", "channel_org", "confirm_t", "risk_level", "term_text"].forEach(function (f) { if (patch[f] !== undefined) extra[f] = patch[f]; });
+        }
+        return { ok: true };
+      });
     },
     deleteInstrument: function (ref, force) {
       if (this.mode === "live") return this._req("DELETE", "api/instruments/" + encodeURIComponent(ref) + "?force=" + (force ? "true" : "false"));
-      var st = this.state, key = String(ref);
-      st.transactions = st.transactions.filter(function (t) { return String(t.instrument_id) !== key; });
-      st.balances = (st.balances || []).filter(function (b) { return String(b.instrument_id) !== key; });
-      st.quotas = st.quotas.filter(function (q) { return String(q.instrument_id) !== key; });
-      st.watchlist = st.watchlist.filter(function (k) { return k !== key; });
-      st.instruments_extra = st.instruments_extra.filter(function (i) { return i.provider_key !== key; });
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        var key = String(ref);
+        s.transactions = s.transactions.filter(function (t) { return String(t.instrument_id) !== key; });
+        s.balances = (s.balances || []).filter(function (b) { return String(b.instrument_id) !== key; });
+        s.quotas = s.quotas.filter(function (q) { return String(q.instrument_id) !== key; });
+        s.watchlist = s.watchlist.filter(function (k) { return k !== key; });
+        s.instruments_extra = s.instruments_extra.filter(function (i) { return i.provider_key !== key; });
+        return { ok: true };
+      });
     },
 
     getSeries: function (ref, days) {
@@ -346,120 +499,191 @@
       return Promise.reject(new Error("静态模式仅展示快照已保存的重仓数据；实时穿透估值请使用本机实时模式。"));
     },
 
-    addTx: function (p) {
-      if (this.mode === "live") return this._req("POST", "api/transactions", p);
-      var st = this.state;
-      var inst = this._localInstrumentsFull().find(function (i) { return i.provider_key === String(p.instrument_id); });
-      if (!inst) return Promise.reject(new Error("找不到该资产，请先添加产品"));
-      var acc = st.accounts.find(function (a) { return a.id === Number(p.account_id); }) ||
-        st.accounts.find(function (a) { return a.channel_org === p.channel_org; });
-      var chName = (p.channel_org || (acc && acc.channel_org) || "默认平台").trim();
-      if (!acc) {
-        acc = { id: this._nextId(), name: chName, channel_org: chName, account_type: "mixed" };
-        st.accounts.push(acc);
+    // 纯同步、不读写 localStorage 的内部落账函数；只能在 _mutateLocal 内调用（此时 this.state === s）
+    _addTxInner: function (s, p) {
+      p = p || {};
+      var side = p.side;
+      if (["BUY", "SELL", "DIVIDEND"].indexOf(side) < 0) throw new Error("不支持的交易方向：" + side);
+      var orderDate = normDateIso(p.order_date);
+      if (!orderDate) throw new Error("申请日期格式无效");
+      var fee = p.fee !== undefined && p.fee !== null && p.fee !== "" ? Number(p.fee) : 0;
+      if (!isFinite(fee) || fee < 0) throw new Error("手续费必须是非负数字");
+
+      var inst = this._localInstrumentsFull().find(function (i) { return String(i.provider_key) === String(p.instrument_id); });
+      if (!inst) throw new Error("找不到该资产，请先添加产品");
+
+      var acc = null;
+      if (p.account_id !== undefined && p.account_id !== null && p.account_id !== "") {
+        acc = s.accounts.find(function (a) { return Number(a.id) === Number(p.account_id); }) || null;
       }
-      var orderDate = p.order_date, side = p.side, fee = Number(p.fee || 0);
-      var cd = p.confirm_date || orderDate, status = "pending";
-      var sh = null, nav = null, net = 0;
+      var chName = String(p.channel_org || "默认平台").trim() || "默认平台";
+      if (!acc && p.channel_org) {
+        acc = s.accounts.find(function (a) { return a.channel_org === p.channel_org; }) || null;
+      }
+      if (!acc) {
+        acc = s.accounts.find(function (a) { return a.channel_org === chName; }) || null;
+      }
+      if (!acc) {
+        acc = { id: allocId(s), name: chName, channel_org: chName, account_type: "mixed" };
+        s.accounts.push(acc);
+      }
 
       if (Domain.isBalanceBased(inst)) {
-        var amt = Number(p.amount || 0);
-        if (amt <= 0) return Promise.reject(new Error("金额必须大于 0"));
-        this._localBalanceDelta(inst.provider_key, cd, side, amt, acc.id);
-        net = amt; status = "confirmed";
-      } else if (p.nav && (p.shares || p.amount)) {
-        nav = Number(p.nav);
-        if (side === "DIVIDEND") { sh = 0; net = Number(p.amount); }
-        else if (side === "BUY") {
-          sh = p.shares ? Number(p.shares) : Math.round((Number(p.amount) - fee) / nav * 100) / 100;
-          net = p.amount !== null && p.amount !== undefined ? Number(p.amount) : Math.round((sh * nav + fee) * 100) / 100;
-        } else {
-          sh = Number(p.shares); net = Math.round((sh * nav - fee) * 100) / 100;
-        }
-        status = "confirmed";
-      } else if (side === "DIVIDEND") {
-        net = Number(p.amount || 0); sh = 0; status = "confirmed";
-        if (net <= 0) return Promise.reject(new Error("分红金额必须大于 0"));
-      } else {
-        net = Number(p.amount || 0); sh = p.shares ? Number(p.shares) : null;
-        if (side === "BUY" && net <= 0) return Promise.reject(new Error("请填写申购金额，或勾选已确认并填写净值与份额"));
+        var amtRaw = p.amount !== undefined && p.amount !== null && p.amount !== "" ? p.amount : p.net_amount;
+        var amt = Number(amtRaw);
+        if (!isFinite(amt) || amt <= 0) throw new Error("金额必须大于 0");
+        var cdB = normDateIso(p.confirm_date) || orderDate;
+        var candB = {
+          account_id: acc.id, instrument_id: inst.provider_key, side: side, status: "confirmed",
+          order_date: orderDate, confirm_date: cdB, expected_confirm_date: cdB,
+          amount: amt, shares: null, nav: null, fee: fee, net_amount: amt,
+          note: p.note || "", external_ref: p.external_ref || "", is_transfer: !!p.is_transfer,
+        };
+        var groupTxsB = s.transactions.filter(function (t) { return String(t.instrument_id) === inst.provider_key && Number(t.account_id || 0) === Number(acc.id); });
+        var snapsB = (s.balances || []).filter(function (b) { return String(b.instrument_id) === inst.provider_key && Number(b.account_id || 0) === Number(acc.id); });
+        var endB = Math.max(Domain.dparse(todayIso()), Domain.dparse(cdB));
+        groupTxsB.forEach(function (t) { if (t.confirm_date && Domain.dparse(t.confirm_date) > endB) endB = Domain.dparse(t.confirm_date); });
+        snapsB.forEach(function (b) { if (b.snapshot_date && Domain.dparse(b.snapshot_date) > endB) endB = Domain.dparse(b.snapshot_date); });
+        var rb = Domain.replayBalanceTimeline(groupTxsB.concat([candB]), snapsB, Domain.dparse(cdB), endB);
+        var cdDayB = Domain.dparse(cdB);
+        var over = rb.records.some(function (r) { return r.date >= cdDayB && r.mv < -0.01; });
+        if (over) throw new Error("取出金额超过当日可用余额（余额型资产取出后余额不能为负）");
+        candB.id = allocId(s);
+        s.transactions.push(candB);
+        return { transaction: candB, mode: "balance_snapshot", deduplicated: false };
       }
-      var exp = Domain.addTradingDays(orderDate, Number(inst.confirm_t || 1) + (p.after_cutoff ? 1 : 0));
+
+      var hasNav = p.nav !== undefined && p.nav !== null && p.nav !== "" && Number(p.nav) > 0 && isFinite(Number(p.nav));
+      var hasSh = p.shares !== undefined && p.shares !== null && p.shares !== "" && Number(p.shares) > 0;
+      var hasAmt = p.amount !== undefined && p.amount !== null && p.amount !== "" && Number(p.amount) > 0;
+      var isConfirmed = side === "DIVIDEND" || (hasNav && (hasSh || hasAmt));
+      var status, cd = null, exp = null, sh = null, nav = null, net = 0;
+
+      if (isConfirmed) {
+        var rf = Domain.resolveConfirmedFields(side, p.amount, p.shares, p.nav, fee);
+        sh = rf.shares; net = rf.net_amount; nav = rf.nav; status = "confirmed";
+        cd = normDateIso(p.confirm_date) || orderDate;
+        exp = cd;
+      } else {
+        status = "pending";
+        sh = p.shares !== undefined && p.shares !== null && p.shares !== "" ? Number(p.shares) : null;
+        net = p.amount !== undefined && p.amount !== null && p.amount !== "" ? Number(p.amount) : 0;
+        if (side === "BUY") {
+          if (!isFinite(net) || net <= 0) throw new Error("请填写申购金额，或勾选已确认并填写净值与份额");
+        } else {
+          if ((sh === null || !isFinite(sh) || sh <= 0) && (!isFinite(net) || net <= 0)) throw new Error("请填写赎回份额或有效金额");
+        }
+        exp = Domain.addTradingDays(orderDate, Number(inst.confirm_t || 1) + (p.after_cutoff ? 1 : 0));
+      }
       var tx = {
-        id: this._nextId(), account_id: acc.id, instrument_id: inst.provider_key, side: side, status: status,
-        order_date: orderDate, confirm_date: status === "confirmed" ? cd : null, expected_confirm_date: status === "confirmed" ? cd : exp,
-        amount: p.amount !== undefined ? p.amount : null, shares: sh, nav: nav, fee: fee, net_amount: net,
+        account_id: acc.id, instrument_id: inst.provider_key, side: side, status: status,
+        order_date: orderDate, confirm_date: cd, expected_confirm_date: exp,
+        amount: p.amount !== undefined && p.amount !== null && p.amount !== "" ? Number(p.amount) : null,
+        shares: sh, nav: nav, fee: fee, net_amount: net,
         note: p.note || "", external_ref: p.external_ref || "", is_transfer: !!p.is_transfer,
       };
-      st.transactions.push(tx);
-      this._saveLocal();
-      return Promise.resolve({ transaction: tx, mode: Domain.isBalanceBased(inst) ? "balance_snapshot" : "share_tx" });
+      if (side === "SELL" && sh !== null && sh > 0) {
+        var checkTx = Object.assign({}, tx, { status: "confirmed", confirm_date: cd || exp });
+        var existingConf = s.transactions.filter(function (t) { return String(t.instrument_id) === inst.provider_key && Number(t.account_id || 0) === Number(acc.id); });
+        var chk = Domain.checkNoOversell(existingConf, checkTx);
+        if (!chk.ok) throw new Error(chk.message);
+      }
+      tx.id = allocId(s);
+      s.transactions.push(tx);
+      return { transaction: tx, mode: "share_tx" };
     },
 
-    _localBalanceDelta: function (ikey, day, side, amount, accId) {
-      var st = this.state;
-      if (!st.balances) st.balances = [];
-      var before = st.balances.filter(function (b) { return b.instrument_id === ikey && b.snapshot_date < day; })
-        .sort(function (a, b) { return a.snapshot_date.localeCompare(b.snapshot_date); }).pop();
-      var prev = before ? Number(before.balance) : 0;
-      var cur = st.balances.find(function (b) { return b.instrument_id === ikey && b.snapshot_date === day; });
-      if (!cur) { cur = { id: st.next_id++, instrument_id: ikey, account_id: accId, snapshot_date: day, balance: prev, flow_amount: 0, note: "" }; st.balances.push(cur); }
-      var flow = side === "BUY" ? amount : (side === "SELL" ? -amount : 0);
-      cur.balance = Math.round((cur.balance + (side === "SELL" ? -amount : amount)) * 100) / 100;
-      if (cur.balance < 0) { cur.balance = 0; }
-      cur.flow_amount = Math.round((cur.flow_amount + flow) * 100) / 100;
-      cur.account_id = accId;
+    addTx: function (p) {
+      if (this.mode === "live") return this._req("POST", "api/transactions", p);
+      var self = this;
+      return this._runLocal(function (s) { return self._addTxInner(s, p); });
     },
 
     confirmTx: function (id, p) {
       if (this.mode === "live") return this._req("POST", "api/transactions/" + id + "/confirm", p);
-      var tx = this.state.transactions.find(function (t) { return t.id === Number(id); });
-      if (!tx) return Promise.reject(new Error("流水不存在"));
-      var nav = Number(p.nav || tx.nav || 0), fee = p.fee !== undefined && p.fee !== null ? Number(p.fee) : Number(tx.fee || 0);
-      var sh = p.shares || tx.shares || (p.amount || tx.amount ? (Number(p.amount || tx.amount) - fee) / nav : 0);
-      sh = Math.round(sh * 10000) / 10000;
-      var net = tx.side === "SELL" ? Math.round((sh * nav - fee) * 100) / 100 : (p.amount || tx.amount ? Number(p.amount || tx.amount) : Math.round((sh * nav + fee) * 100) / 100);
-      Object.assign(tx, { status: "confirmed", confirm_date: p.confirm_date, shares: sh, nav: nav, fee: fee, net_amount: net });
-      this._saveLocal();
-      return Promise.resolve(tx);
+      p = p || {};
+      var self = this;
+      return this._runLocal(function (s) {
+        var tx = s.transactions.find(function (t) { return Number(t.id) === Number(id); });
+        if (!tx) throw new Error("流水不存在");
+        if (tx.status === "cancelled") throw new Error("已取消的流水不能确认");
+        var inst = self._localInstrumentsFull().find(function (i) { return String(i.provider_key) === String(tx.instrument_id); });
+        var fee = p.fee !== undefined && p.fee !== null && p.fee !== "" ? Number(p.fee) : Number(tx.fee || 0);
+        var cd = normDateIso(p.confirm_date) || tx.expected_confirm_date || tx.order_date;
+
+        if (inst && Domain.isBalanceBased(inst)) {
+          var amt = p.amount !== undefined && p.amount !== null && p.amount !== "" ? Number(p.amount) : Number(tx.amount !== null && tx.amount !== undefined ? tx.amount : tx.net_amount);
+          if (!isFinite(amt) || amt <= 0) throw new Error("金额必须大于 0");
+          var candB = Object.assign({}, tx, { status: "confirmed", confirm_date: cd, amount: amt, net_amount: amt });
+          var groupTxsB = s.transactions.filter(function (t) { return Number(t.id) !== Number(tx.id) && String(t.instrument_id) === String(tx.instrument_id) && Number(t.account_id || 0) === Number(tx.account_id || 0); });
+          var snapsB = (s.balances || []).filter(function (b) { return String(b.instrument_id) === String(tx.instrument_id) && Number(b.account_id || 0) === Number(tx.account_id || 0); });
+          var rb = Domain.replayBalanceTimeline(groupTxsB.concat([candB]), snapsB, Domain.dparse(cd), Math.max(Domain.dparse(todayIso()), Domain.dparse(cd)));
+          if (rb.records.some(function (r) { return r.date >= Domain.dparse(cd) && r.mv < -0.01; })) throw new Error("取出金额超过当日可用余额");
+          Object.assign(tx, { status: "confirmed", confirm_date: cd, expected_confirm_date: cd, amount: amt, net_amount: amt, shares: null, nav: null, fee: fee });
+          return tx;
+        }
+
+        var amountIn = p.amount !== undefined && p.amount !== null && p.amount !== "" ? p.amount : tx.amount;
+        var sharesIn = p.shares !== undefined && p.shares !== null && p.shares !== "" ? p.shares : tx.shares;
+        var navIn = p.nav !== undefined && p.nav !== null && p.nav !== "" ? p.nav : tx.nav;
+        var rf = Domain.resolveConfirmedFields(tx.side, amountIn, sharesIn, navIn, fee);
+        var updated = {
+          status: "confirmed", confirm_date: cd, expected_confirm_date: cd,
+          amount: p.amount !== undefined && p.amount !== null && p.amount !== "" ? Number(p.amount) : tx.amount,
+          shares: rf.shares, nav: rf.nav, fee: fee, net_amount: rf.net_amount,
+        };
+        if (tx.side === "SELL") {
+          var candS = Object.assign({}, tx, updated);
+          var chk = Domain.checkNoOversell(s.transactions.filter(function (t) { return Number(t.id) !== Number(tx.id); }), candS);
+          if (!chk.ok) throw new Error(chk.message);
+        }
+        Object.assign(tx, updated);
+        return tx;
+      });
     },
     cancelTx: function (id) {
       if (this.mode === "live") return this._req("POST", "api/transactions/" + id + "/cancel");
-      var tx = this.state.transactions.find(function (t) { return t.id === Number(id); });
-      if (tx) { tx.status = "cancelled"; this._saveLocal(); }
-      return Promise.resolve(tx);
+      return this._runLocal(function (s) {
+        var tx = s.transactions.find(function (t) { return Number(t.id) === Number(id); });
+        if (tx) tx.status = "cancelled";
+        return tx;
+      });
     },
     deleteTx: function (id) {
       if (this.mode === "live") return this._req("DELETE", "api/transactions/" + id);
-      this.state.transactions = this.state.transactions.filter(function (t) { return t.id !== Number(id); });
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        s.transactions = s.transactions.filter(function (t) { return Number(t.id) !== Number(id); });
+        return { ok: true };
+      });
     },
     restoreDeletedTx: function (txSnapshot) {
-      if (this.mode === "live") {
-        var p = {
-          account_id: txSnapshot.account_id, channel_org: txSnapshot.channel_org, instrument_id: txSnapshot.instrument_id,
-          side: txSnapshot.side, order_date: txSnapshot.order_date, confirm_date: txSnapshot.status === "confirmed" ? txSnapshot.confirm_date : null,
-          amount: txSnapshot.amount, shares: txSnapshot.shares, nav: txSnapshot.nav, fee: txSnapshot.fee,
-          note: txSnapshot.note + (txSnapshot.note ? " | " : "") + "撤销删除恢复",
-        };
-        return this.addTx(p).then(function () { return { ok: true }; });
-      }
-      var copy = JSON.parse(JSON.stringify(txSnapshot));
-      copy.id = this._nextId();
-      this.state.transactions.push(copy);
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      if (this.mode === "live") return this._req("POST", "api/transactions/restore", txSnapshot);
+      return this._runLocal(function (s) {
+        var copy = JSON.parse(JSON.stringify(txSnapshot || {}));
+        if (copy.external_ref) {
+          var ex = s.transactions.find(function (t) { return t.external_ref && t.external_ref === copy.external_ref; });
+          if (ex) return { ok: true, deduplicated: true, transaction: ex };
+        }
+        copy.id = allocId(s);
+        s.transactions.push(copy);
+        return { ok: true, transaction: copy };
+      });
     },
 
     addBalance: function (p) {
       if (this.mode === "live") return this._req("POST", "api/balances", p);
-      var key = String(p.instrument_id);
-      var ex = this.state.balances.find(function (b) { return b.instrument_id === key && b.snapshot_date === p.snapshot_date; });
-      if (ex) { ex.balance = p.balance; ex.flow_amount = p.flow_amount || 0; }
-      else this.state.balances.push({ id: this._nextId(), instrument_id: key, account_id: p.account_id || null, snapshot_date: p.snapshot_date, balance: p.balance, flow_amount: p.flow_amount || 0 });
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        var key = String(p.instrument_id);
+        var bal = Number(p.balance);
+        if (!isFinite(bal) || bal < 0) throw new Error("余额快照金额无效");
+        var sd = normDateIso(p.snapshot_date);
+        if (!sd) throw new Error("快照日期无效");
+        var accId = p.account_id !== undefined && p.account_id !== null && p.account_id !== "" ? Number(p.account_id) : null;
+        var ex = s.balances.find(function (b) { return String(b.instrument_id) === key && b.snapshot_date === sd && Number(b.account_id || 0) === Number(accId || 0); });
+        if (ex) { ex.balance = bal; ex.flow_amount = p.flow_amount || 0; ex.account_id = accId; }
+        else s.balances.push({ id: allocId(s), instrument_id: key, account_id: accId, snapshot_date: sd, balance: bal, flow_amount: p.flow_amount || 0 });
+        return { ok: true };
+      });
     },
 
     listQuotas: function (dbId) {
@@ -475,20 +699,22 @@
     },
     deleteQuota: function (id) {
       if (this.mode === "live") return this._req("DELETE", "api/quotas/" + id);
-      this.state.quotas = this.state.quotas.filter(function (q) { return q.id !== Number(id); });
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        s.quotas = s.quotas.filter(function (q) { return Number(q.id) !== Number(id); });
+        return { ok: true };
+      });
     },
     addQuota: function (p) {
       if (this.mode === "live") return this._req("POST", "api/quotas", p);
-      var q = Object.assign({
-        id: this._nextId(), captured_at: Domain.nowLocalIso(), source: "manual", ttl_minutes: 240,
-        quota_amount: null, raw_text: "", note: "",
-      }, p);
-      q.instrument_id = String(q.instrument_id);
-      this.state.quotas.push(q);
-      this._saveLocal();
-      return Promise.resolve(enrichQuota(q));
+      return this._runLocal(function (s) {
+        var q = Object.assign({
+          captured_at: Domain.nowLocalIso(), source: "manual", ttl_minutes: 240,
+          quota_amount: null, raw_text: "", note: "",
+        }, p, { id: allocId(s) });
+        q.instrument_id = String(q.instrument_id);
+        s.quotas.push(q);
+        return enrichQuota(q);
+      });
     },
 
     parseText: function (text, channel) {
@@ -506,45 +732,54 @@
     },
     addRule: function (p) {
       if (this.mode === "live") return this._req("POST", "api/rules", p);
-      var r = Object.assign({ id: this._nextId(), enabled: true, cooldown_minutes: 360 }, p);
-      this.state.rules.push(r);
-      this._saveLocal();
-      return Promise.resolve(r);
+      return this._runLocal(function (s) {
+        var r = Object.assign({ enabled: true, cooldown_minutes: 360 }, p, { id: allocId(s) });
+        if (r.metric === "quota_status_ok") { r.operator = "eq"; r.threshold = 1; }
+        s.rules.push(r);
+        return r;
+      });
     },
     updateRule: function (id, patch) {
       if (this.mode === "live") return this._req("PATCH", "api/rules/" + id, patch);
-      var r = this.state.rules.find(function (x) { return x.id === Number(id); });
-      if (r) Object.assign(r, patch);
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        var r = s.rules.find(function (x) { return Number(x.id) === Number(id); });
+        if (r) {
+          Object.assign(r, patch);
+          if (r.metric === "quota_status_ok") { r.operator = "eq"; r.threshold = 1; }
+        }
+        return { ok: true };
+      });
     },
     deleteRule: function (id) {
       if (this.mode === "live") return this._req("DELETE", "api/rules/" + id);
-      this.state.rules = this.state.rules.filter(function (x) { return x.id !== Number(id); });
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        s.rules = s.rules.filter(function (x) { return Number(x.id) !== Number(id); });
+        return { ok: true };
+      });
     },
     evaluateRules: function () {
       if (this.mode === "live") return this._req("POST", "api/rules/evaluate");
-      var st = this.state, pres = this._buildLocalOverview();
-      var inp = { instruments: this._localInstrumentsFull(), quotas: st.quotas, rules: st.rules, transactions: st.transactions };
-      var hits = Domain.evaluateRules(inp, pres, Domain.nowLocalIso());
-      var now = Date.now(), created = 0, suppressed = 0;
-      hits.forEach(function (h) {
-        var r = st.rules.find(function (x) { return x.id === h.rule_id; });
-        if (!r) return;
-        var cdMin = Number(r.cooldown_minutes || 360);
-        var last = st.alert_events.find(function (e) { return e.rule_id === r.id && e.dedup_key === ("r" + r.id + ":" + h.dedup_suffix); });
-        if (last && (now - Date.parse(last.triggered_at)) < cdMin * 60000) { suppressed++; return; }
-        var ev = {
-          id: st.next_id++, rule_id: r.id, title: h.title, message: h.message, severity: h.severity, category: h.category,
-          dedup_key: "r" + r.id + ":" + h.dedup_suffix, triggered_at: new Date().toISOString(), delivered: false, ack: false,
-        };
-        st.alert_events.unshift(ev);
-        created++;
+      var self = this;
+      return this._runLocal(function (s) {
+        var pres = self._buildLocalOverview();
+        var inp = { instruments: self._localInstrumentsFull(), quotas: s.quotas, rules: s.rules, transactions: s.transactions, now: Domain.nowLocalIso() };
+        var hits = Domain.evaluateRules(inp, pres, Domain.nowLocalIso());
+        var now = Date.now(), created = 0, suppressed = 0;
+        hits.forEach(function (h) {
+          var r = s.rules.find(function (x) { return Number(x.id) === Number(h.rule_id); });
+          if (!r) return;
+          var cdMin = Number(r.cooldown_minutes || 360);
+          var last = s.alert_events.find(function (e) { return e.rule_id === r.id && e.dedup_key === ("r" + r.id + ":" + h.dedup_suffix); });
+          if (last && (now - Date.parse(last.triggered_at)) < cdMin * 60000) { suppressed++; return; }
+          var ev = {
+            id: allocId(s), rule_id: r.id, title: h.title, message: h.message, severity: h.severity, category: h.category,
+            dedup_key: "r" + r.id + ":" + h.dedup_suffix, triggered_at: new Date().toISOString(), delivered: false, ack: false,
+          };
+          s.alert_events.unshift(ev);
+          created++;
+        });
+        return { created: created, suppressed_by_cooldown: suppressed, delivered: 0 };
       });
-      this._saveLocal();
-      return Promise.resolve({ created: created, suppressed_by_cooldown: suppressed, delivered: 0 });
     },
 
     listAlerts: function () {
@@ -555,16 +790,18 @@
     },
     ackAlert: function (id) {
       if (this.mode === "live") return this._req("POST", "api/alerts/" + id + "/ack");
-      var e = this.state.alert_events.find(function (x) { return x.id === Number(id); });
-      if (e) e.ack = true;
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        var e = s.alert_events.find(function (x) { return Number(x.id) === Number(id); });
+        if (e) e.ack = true;
+        return { ok: true };
+      });
     },
     ackAllAlerts: function () {
       if (this.mode === "live") return this._req("POST", "api/alerts/ack-all");
-      this.state.alert_events.forEach(function (e) { e.ack = true; });
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      return this._runLocal(function (s) {
+        s.alert_events.forEach(function (e) { e.ack = true; });
+        return { ok: true };
+      });
     },
 
     getSignals: function () {
@@ -631,32 +868,74 @@
       return Promise.resolve({ items: items.slice(0, 14), hint: items.length ? "静态模式：已在快照池的产品可直接自动更新净值。" : "未在公开快照中找到；静态托管页不支持实时抓源，可尝试本地实时模式或 CSV 导入净值。" });
     },
 
-    quickAdd: async function (q, channelOrg) {
+    _ensureBocCatalog: async function () {
+      if (this.bocCatalog) return this.bocCatalog;
+      try {
+        var r = await fetch("data/bocwm_catalog.json", { cache: "no-cache" });
+        this.bocCatalog = r.ok ? await r.json() : [];
+      } catch (e) { this.bocCatalog = []; }
+      if (!Array.isArray(this.bocCatalog)) this.bocCatalog = [];
+      return this.bocCatalog;
+    },
+
+    quickAdd: async function (q, channelOrg, preferredKey) {
       if (this.mode === "live") return this._req("POST", "api/quick-add", { q: q, channel_org: channelOrg || "", watchlisted: true });
+      var self = this;
+      function catCode(row) { return String(Array.isArray(row) ? row[0] : (row.share_code || row.code || "")); }
+      function catName(row) { return String(Array.isArray(row) ? row[1] : (row.name || row.title || "")); }
+
+      if (preferredKey) {
+        var pkey = String(preferredKey);
+        var snapIt = (this.snapshot.instruments || []).find(function (i) { return i.provider_key === pkey; });
+        if (snapIt) {
+          this._mutateLocal(function (s) { if (s.watchlist.indexOf(pkey) < 0) s.watchlist.push(pkey); });
+          return {
+            ok: true,
+            added: { provider_key: pkey, name: snapIt.name, share_code: snapIt.share_code || snapIt.fund_code || "", as_of: "公开快照" },
+            message: "已添加「" + snapIt.name + "」到自选（跟随公开快照自动更新）",
+          };
+        }
+        await this._ensureBocCatalog();
+        var catRow = this.bocCatalog.find(function (row) {
+          var sc = catCode(row);
+          return sc && ("bocwm:" + sc === pkey || (pkey.indexOf("bocwm:") === 0 && sc === pkey.split(":").pop()));
+        });
+        var sc = catRow ? catCode(catRow) : String(pkey.split(":").pop());
+        var name = catRow ? catName(catRow) : (String(q || "") !== sc ? String(q || "") : sc);
+        if (!name || name === pkey) name = sc;
+        var isBoc = pkey.indexOf("bocwm:") === 0;
+        var assetType = isBoc ? "bank_wealth" : (pkey.indexOf("fund:") === 0 ? "fund" : "bank_wealth");
+        this._mutateLocal(function (s) {
+          if (s.instruments_extra.every(function (i) { return i.provider_key !== pkey; })) {
+            var dupSnap = (self.snapshot.instruments || []).some(function (i) { return i.provider_key === pkey; });
+            if (!dupSnap) {
+              s.instruments_extra.push({
+                provider_key: pkey, id: pkey, ref: pkey, name: name || sc, share_code: sc,
+                fund_code: assetType === "fund" && /^\d{6}$/.test(sc) ? sc : "",
+                asset_type: assetType, unit_kind: "nav", provider: isBoc ? "bocwm" : "manual",
+                manager_org: isBoc ? "中银理财有限责任公司" : "", channel_org: channelOrg || "",
+                confirm_t: 1, watchlisted: true, series: [], price_map: {}, income_map: {}, metrics: {}, meta: {},
+              });
+            }
+          }
+          if (s.watchlist.indexOf(pkey) < 0) s.watchlist.push(pkey);
+        });
+        return {
+          ok: true,
+          added: { provider_key: pkey, name: name || sc, share_code: sc, as_of: "待补净值" },
+          message: "已添加「" + (name || sc) + "」（份额代码 " + sc + "）。它暂不在本次公开净值快照池，可在详情中补录净值，或在本地实时模式自动同步。",
+        };
+      }
+
       var res = await this.searchUnified(q);
-      var chosen = (res.items || [])[0];
+      var items = res.items || [], kw = String(q || "").trim().toLowerCase();
+      var chosen = items.find(function (it) {
+        return String(it.code_label || "").toLowerCase() === kw || String(it.provider_key || "").toLowerCase() === kw;
+      }) || items[0];
       if (!chosen) {
         return { ok: false, reason: res.hint || "未找到产品", next_action: "manual_csv" };
       }
-      var key = chosen.provider_key || ("bocwm:" + chosen.code_label);
-      if (this.state.watchlist.indexOf(key) < 0) this.state.watchlist.push(key);
-      if (!chosen.in_snapshot) {
-        var exists = this.state.instruments_extra.find(function (i) { return i.provider_key === key; });
-        if (!exists) {
-          this.state.instruments_extra.push({
-            provider_key: key, id: key, name: chosen.title, share_code: chosen.code_label, fund_code: "",
-            asset_type: chosen.candidate_type === "fund" ? "fund" : "bank_wealth", unit_kind: "nav", provider: "manual",
-            manager_org: chosen.candidate_type === "bank_wealth" ? "中银理财有限责任公司" : "", channel_org: channelOrg || "",
-            confirm_t: 1, watchlisted: true, series: [], price_map: {}, income_map: {}, metrics: {},
-          });
-        }
-      }
-      this._saveLocal();
-      return {
-        ok: true,
-        added: { provider_key: key, name: chosen.title, as_of: (chosen.in_snapshot ? "公开快照" : "待补净值") },
-        message: chosen.in_snapshot ? ("已添加「" + chosen.title + "」到自选（跟随公开快照自动更新）") : ("已添加「" + chosen.title + "」。它暂不在本次公开净值快照池，可在详情中用 CSV 导入历史净值，或在本地实时模式自动同步。"),
-      };
+      return this.quickAdd(chosen.code_label || q, channelOrg, chosen.provider_key || ("bocwm:" + chosen.code_label));
     },
 
     syncFunds: function (codes, pages) {
@@ -681,133 +960,252 @@
     },
     syncWatchlist: function () {
       if (this.mode === "live") return this._req("POST", "api/sync/watchlist");
-      return this.getOverview().then(function (ov) { return { ok: true, message: "已重新读取最新公开快照（静态模式不执行后台抓源）", overview: ov }; });
+      var self = this;
+      return (async function () {
+        var refreshed = false;
+        try {
+          var r = await fetch("data/snapshot.json?t=" + Date.now(), { cache: "no-store" });
+          if (r.ok) {
+            var snap = await r.json();
+            (snap.instruments || []).forEach(function (it) { it.ref = it.uid || it.provider_key; it.id = it.provider_key; });
+            self.snapshot = snap;
+            refreshed = true;
+          }
+        } catch (e) {}
+        var ov = await self.getOverview();
+        return { ok: true, message: refreshed ? "已重新读取最新公开快照（静态模式不执行后台抓源）" : "已按本地缓存快照重新计算（网络读取失败，沿用当前快照）", overview: ov };
+      })();
     },
 
     importCsv: function (csvText, accountId) {
-      if (this.mode === "live") return this._req("POST", "api/import/csv", { csv_text: csvText, account_id: accountId });
-      // 静态模式本地解析 CSV（同样幂等）
+      if (this.mode === "live") return this._req("POST", "api/import/csv", { csv_text: csvText, account_id: accountId ? Number(accountId) : null });
       var self = this;
-      var lines = csvText.replace(/^﻿/, "").split(/\r?\n/).filter(function (l) { return l.trim(); });
-      if (lines.length < 2) return Promise.resolve({ imported: 0, errors: [{ row: 1, reason: "CSV 内容为空" }] });
-      var headers = lines[0].split(",").map(function (h) { return h.trim(); });
-      function col(row, names) { for (var i = 0; i < names.length; i++) { var idx = headers.indexOf(names[i]); if (idx >= 0 && row[idx]) return row[idx].trim(); } return null; }
-      var imported = 0, errors = [];
-      for (var r = 1; r < lines.length; r++) {
-        var row = lines[r].split(",");
-        try {
-          var code = col(row, ["代码", "fund_code", "share_code"]);
-          var name = col(row, ["产品名称", "名称", "name"]) || code;
-          var dir = col(row, ["方向", "side"]) || "买入";
-          var side = /卖|赎/.test(dir) ? "SELL" : (/分红/.test(dir) ? "DIVIDEND" : "BUY");
-          var od = col(row, ["申请日", "order_date"]);
-          if (!code || !od) throw new Error("缺少代码或申请日");
-          var sig = side + "|" + code + "|" + od + "|" + col(row, ["金额", "amount"]) + "|" + col(row, ["份额", "shares"]) + "|" + col(row, ["净值", "nav"]);
-          var exists = this.state.transactions.some(function (t) { return t.external_ref === sig; });
-          if (exists) continue;
-          var isFund = /^\d{6}$/.test(code);
-          var isMoney = isFund && /货币|余额/.test(name);
-          var instObj = this._localInstrumentsFull().find(function (i) { return i.provider_key === (isFund ? "fund:" + code : "manual:" + code); });
-          if (!instObj) {
-            var key = isFund ? "fund:" + code : "manual:" + code;
-            instObj = { provider_key: key, name: name, asset_type: isMoney ? "money_fund" : (isFund ? "fund" : "custom_nav"), unit_kind: isMoney ? "income" : "nav", share_code: code, fund_code: isFund ? code : "", confirm_t: 1, price_map: {}, income_map: {}, metrics: {} };
-            this.state.instruments_extra.push(instObj);
+      return this._runLocal(function (s) {
+        var rows = parseCsvRecords(csvText);
+        if (rows.length < 2) return { imported: 0, skipped: 0, skipped_duplicates: 0, errors: [{ row: 1, reason: "CSV 内容为空或缺少数据行" }], ok: false };
+        var headers = rows[0].map(function (h) { return String(h).replace(/﻿/g, "").trim(); });
+        function col(row, names) {
+          for (var i = 0; i < names.length; i++) {
+            var idx = headers.indexOf(names[i]);
+            if (idx < 0) {
+              var low = String(names[i]).toLowerCase();
+              for (var j = 0; j < headers.length; j++) { if (headers[j].toLowerCase() === low) { idx = j; break; } }
+            }
+            if (idx >= 0 && row[idx] !== undefined && String(row[idx]).trim() !== "") return String(row[idx]).trim();
           }
-          var exRef = "csvjs:" + sig;
-          if (this.state.transactions.some(function (t) { return t.external_ref === exRef; })) continue;
-          this.addTx({
-            instrument_id: instObj.provider_key, channel_org: "CSV 导入", side: side,
-            order_date: od.slice(0, 10), confirm_date: (col(row, ["确认日"]) || "").slice(0, 10) || null,
-            amount: Number(col(row, ["金额", "amount"]) || 0) || null,
-            shares: Number(col(row, ["份额", "shares"]) || 0) || null,
-            nav: Number(col(row, ["净值", "nav"]) || 0) || null,
-            fee: Number(col(row, ["手续费", "fee"]) || 0) || 0, note: col(row, ["备注"]) || "", external_ref: exRef,
-          });
-          imported++;
-        } catch (e) { errors.push({ row: r + 1, reason: e.message }); }
-      }
-      this._saveLocal();
-      return Promise.resolve({ imported: imported, errors: errors, ok: errors.length === 0 });
+          return null;
+        }
+
+        var acc = (accountId !== null && accountId !== undefined && accountId !== "")
+          ? (s.accounts.find(function (a) { return Number(a.id) === Number(accountId); }) || null) : null;
+        if (!acc) acc = s.accounts.find(function (a) { return a.name === "CSV 导入账户"; }) || null;
+        if (!acc) {
+          acc = { id: allocId(s), name: "CSV 导入账户", channel_org: "CSV 导入", account_type: "mixed" };
+          s.accounts.push(acc);
+        }
+        var accId = Number(acc.id);
+
+        var imported = 0, skipped = 0, errors = [], sigCounts = {};
+        var atMap = { money_fund: "money_fund", fund: "fund", bank_wealth: "bank_wealth", etf: "etf", fixed_deposit: "fixed_deposit", demand_deposit: "demand_deposit", custom_nav: "custom_nav" };
+
+        for (var r = 1; r < rows.length; r++) {
+          var row = rows[r], rowNum = r + 1;
+          var txLenBefore = s.transactions.length, rowExtraKeys = [];
+          try {
+            var code = col(row, ["代码", "fund_code", "share_code", "份额代码", "产品代码"]);
+            var name = col(row, ["产品名称", "名称", "name"]) || code;
+            if (!code) throw new Error("缺少代码");
+            var side = resolveSide(col(row, ["方向", "side", "交易方向", "业务类型"]));
+            var od = normDateIso(col(row, ["申请日", "order_date", "交易日期", "日期"]));
+            if (!od) throw new Error("申请日缺失或格式无效");
+            var cdRaw = col(row, ["确认日", "confirm_date"]);
+            var cd = cdRaw ? normDateIso(cdRaw) : "";
+            if (cdRaw && !cd) throw new Error("确认日格式无效：" + cdRaw);
+
+            var amt = parseCsvNum(col(row, ["金额", "amount"]), "金额", null);
+            var sh = parseCsvNum(col(row, ["份额", "shares"]), "份额", null);
+            var nav = parseCsvNum(col(row, ["净值", "nav"]), "净值", null);
+            var fee = parseCsvNum(col(row, ["手续费", "fee"]), "手续费", 0) || 0;
+
+            var sig = [String(accId), code, side, od, cd || "", amt === null ? "" : String(amt), sh === null ? "" : String(sh), nav === null ? "" : String(nav), String(fee)].join("|");
+            var k = sigCounts[sig] || 0;
+            sigCounts[sig] = k + 1;
+            var extRef = "csv:" + hashSig(sig) + ":" + k;
+            if (s.transactions.some(function (t) { return t.external_ref === extRef; })) { skipped++; continue; }
+
+            var instObj = self._localInstrumentsFull().find(function (i) { return i.provider_key === code || i.share_code === code || i.fund_code === code; });
+            var instKey;
+            if (instObj) {
+              instKey = instObj.provider_key;
+            } else {
+              var atRaw = (col(row, ["资产类型", "asset_type", "类型"]) || "").trim();
+              var is6 = /^\d{6}$/.test(code);
+              var isMoney = atRaw === "money_fund" || atRaw === "cash" || atRaw.indexOf("货币") >= 0 || /货币|余额宝/.test(name);
+              var assetType, unitKind, fundCode;
+              if (isMoney) {
+                assetType = "money_fund"; unitKind = "income"; fundCode = is6 ? code : "";
+              } else {
+                var mappedAt = atMap[atRaw.toLowerCase()] || (atRaw === "银行理财" || atRaw === "理财" ? "bank_wealth" : (atRaw === "基金" ? "fund" : null));
+                assetType = mappedAt || (is6 ? "fund" : "bank_wealth");
+                unitKind = (assetType === "fixed_deposit" || assetType === "demand_deposit") ? "balance" : "nav";
+                fundCode = (assetType === "fund" && is6) ? code : "";
+              }
+              instKey = (assetType === "fund" || assetType === "money_fund") && is6 ? "fund:" + code : "manual:" + code;
+              if (s.instruments_extra.every(function (x) { return x.provider_key !== instKey; })) {
+                s.instruments_extra.push({
+                  id: instKey, ref: instKey, provider_key: instKey, name: name || code,
+                  share_code: code, fund_code: fundCode, asset_type: assetType, unit_kind: unitKind,
+                  channel_org: "", manager_org: "", confirm_t: 1, watchlisted: false, provider: "manual",
+                  price_map: {}, income_map: {}, series: [], metrics: {}, meta: {},
+                });
+                rowExtraKeys.push(instKey);
+              }
+            }
+
+            var navUse = nav;
+            if ((navUse === null || navUse === undefined) && cd && amt !== null && sh !== null && amt > 0 && sh > 0) {
+              navUse = Math.round((amt / sh) * 10000) / 10000;
+            }
+            self._addTxInner(s, {
+              account_id: accId, channel_org: acc.channel_org || "CSV 导入", instrument_id: instKey, side: side,
+              order_date: od, confirm_date: cd || null,
+              amount: amt, shares: sh, nav: navUse, fee: fee,
+              note: col(row, ["备注", "note"]) || "", external_ref: extRef,
+            });
+            imported++;
+          } catch (e) {
+            s.transactions.length = txLenBefore;
+            if (rowExtraKeys.length) s.instruments_extra = s.instruments_extra.filter(function (x) { return rowExtraKeys.indexOf(x.provider_key) < 0; });
+            errors.push({ row: rowNum, reason: e.message });
+          }
+        }
+        return { imported: imported, skipped: skipped, skipped_duplicates: skipped, errors: errors, ok: errors.length === 0 };
+      });
     },
 
     exportBackup: function () {
       if (this.mode === "live") return this._req("GET", "api/export/backup.json");
-      return Promise.resolve({ app: "NavPulseLocal", exported_at: Domain.nowLocalIso(), local: this.state });
+      var deepLocal = JSON.parse(JSON.stringify(this.state));
+      deepLocal.settings = cleanSettings(deepLocal.settings);
+      return Promise.resolve(JSON.parse(JSON.stringify({ app: "NavPulseLocal", exported_at: Domain.nowLocalIso(), local: deepLocal })));
     },
     importBackup: function (payload) {
       if (this.mode === "live") return this._req("POST", "api/import/backup", { payload: payload });
-      if (payload && payload.local) {
-        this.state = Object.assign(defaultLocalState(), payload.local);
-        this._saveLocal();
-        return Promise.resolve({ ok: true });
-      }
-      return Promise.reject(new Error("备份文件格式不匹配"));
+      if (!payload || !payload.local) return Promise.reject(new Error("备份文件格式不匹配"));
+      return this._runLocal(function (s) {
+        var next = Object.assign(defaultLocalState(), JSON.parse(JSON.stringify(payload.local)));
+        next.settings = cleanSettings(next.settings);
+        Object.keys(s).forEach(function (k) { delete s[k]; });
+        Object.assign(s, next);
+        return { ok: true };
+      });
     },
 
     seedDemo: function () {
       if (this.mode === "live") return this._req("POST", "api/demo/seed");
-      var st = this.state, self = this;
-      if (!st.accounts.length) {
-        st.accounts = [
-          { id: st.next_id++, name: "演示·招行渠道", channel_org: "招商银行" },
-          { id: st.next_id++, name: "演示·微众渠道", channel_org: "微众银行" },
-          { id: st.next_id++, name: "演示·支付宝活期", channel_org: "支付宝" },
+      var self = this;
+      return this._runLocal(function (s) {
+        if (s.transactions.some(function (t) { return t.is_demo === true; })) {
+          return { ok: true, already: true, message: "演示账本已存在（可在总览一键清除演示数据）" };
+        }
+        var snapInsts = (self.snapshot && self.snapshot.instruments) || [];
+        var navInsts = snapInsts.filter(function (i) { return i.unit_kind === "nav"; });
+        var pubInsts = navInsts.length ? navInsts : snapInsts.filter(function (i) { return i.unit_kind !== "income"; });
+        var incInsts = snapInsts.filter(function (i) { return i.unit_kind === "income"; });
+        var instA = pubInsts[0] || snapInsts[0];
+        if (!instA) return { ok: false, message: "当前快照无演示资产" };
+
+        var nextId = Number(s.next_id) || 1;
+        function allocTmp() { return nextId++; }
+        var demoMeta = [
+          { name: "演示·招行渠道", channel_org: "招商银行" },
+          { name: "演示·微众渠道", channel_org: "微众银行" },
+          { name: "演示·支付宝活期", channel_org: "支付宝" },
         ];
-      }
-      var accs = st.accounts;
-      var pubInsts = (this.snapshot.instruments || []).filter(function (i) { return i.unit_kind !== "income"; }).slice(0, 2);
-      var incInsts = (this.snapshot.instruments || []).filter(function (i) { return i.unit_kind === "income"; });
-      var instA = pubInsts[0] || (this.snapshot.instruments || [])[0];
-      if (!instA) return Promise.resolve({ ok: false, message: "当前快照无演示资产" });
-      var t0 = addDaysIso(todayIso(), -28);
-      var t1 = addDaysIso(todayIso(), -2);
-      st.transactions.push(
-        { id: st.next_id++, account_id: accs[0].id, instrument_id: instA.provider_key, side: "BUY", status: "confirmed", order_date: t0, confirm_date: t0, expected_confirm_date: t0, amount: 10000, shares: null, nav: null, fee: 0, net_amount: 10000, note: "演示申购（可在账本清除演示）", is_demo: true },
-        { id: st.next_id++, account_id: accs[1].id, instrument_id: instA.provider_key, side: "BUY", status: "pending", order_date: todayIso(), confirm_date: null, expected_confirm_date: Domain.addTradingDays(todayIso(), 1), amount: 8000, shares: null, nav: null, fee: 0, net_amount: 8000, note: "在途待确认演示", is_demo: true }
-      );
-      if (instA.unit_kind === "nav") {
+        var accs = [], newAccs = [];
+        demoMeta.forEach(function (dm) {
+          var ex = s.accounts.find(function (a) { return a.name === dm.name; });
+          if (ex) { accs.push(ex); return; }
+          var a = { id: allocTmp(), name: dm.name, channel_org: dm.channel_org, account_type: "mixed", is_demo: true };
+          accs.push(a); newAccs.push(a);
+        });
+
+        var today = todayIso(), t0 = addDaysIso(today, -28);
         var ser = instA.series || [];
-        var navAtT0 = ser.length ? ser[Math.max(0, ser.length - 21)].unit_nav : 1.0;
-        var tx = st.transactions[st.transactions.length - 2];
-        tx.shares = Math.round(10000 / (navAtT0 || 1) * 100) / 100; tx.nav = navAtT0;
-      }
-      if (incInsts.length) {
-        var mi = incInsts[0];
-        st.balances.push({ id: st.next_id++, instrument_id: mi.provider_key, account_id: accs[2].id, snapshot_date: addDaysIso(todayIso(), -10), balance: 20000, flow_amount: 20000, is_demo: true });
-        st.balances.push({ id: st.next_id++, instrument_id: mi.provider_key, account_id: accs[2].id, snapshot_date: addDaysIso(todayIso(), -1), balance: 20035, flow_amount: 0, is_demo: true });
-      }
-      st.quotas.push(
-        { id: st.next_id++, instrument_id: instA.provider_key, channel: "微众银行", status: "available", quota_amount: null, raw_text: "页面显示今日有额度（演示）", captured_at: Domain.nowLocalIso(), source: "manual", ttl_minutes: 240, note: "演示", is_demo: true },
-        { id: st.next_id++, instrument_id: instA.provider_key, channel: "招商银行", status: "limited", quota_amount: 5000, raw_text: "历史快照剩余 5000 元（演示）", captured_at: new Date(Date.now() - 5 * 3600 * 1000).toISOString(), source: "manual", ttl_minutes: 30, note: "演示", is_demo: true }
-      );
-      st.rules.push({ id: st.next_id++, name: "演示：份额收益阈值观察", metric: "wanshou", operator: "lt", threshold: 0.21, instrument_id: incInsts.length ? incInsts[0].provider_key : null, cooldown_minutes: 120, enabled: true, is_demo: true });
-      this._saveLocal();
-      return Promise.resolve({ ok: true, message: "已载入浏览器本地演示账本（只存在此浏览器，可随时清除）" });
+        var navAtT0 = ser.length ? (ser[Math.max(0, ser.length - 21)].unit_nav || ser[ser.length - 1].unit_nav || 1.0) : 1.0;
+        var buyShares = Math.round(10000 / (navAtT0 || 1) * 10000) / 10000;
+        var buyNet = Math.round(buyShares * navAtT0 * 100) / 100;
+
+        var newTxs = [
+          { id: allocTmp(), account_id: accs[0].id, instrument_id: instA.provider_key, side: "BUY", status: "confirmed", order_date: t0, confirm_date: t0, expected_confirm_date: t0, amount: 10000, shares: buyShares, nav: navAtT0, fee: 0, net_amount: buyNet, note: "演示申购（可在账本清除演示）", is_demo: true },
+          { id: allocTmp(), account_id: accs[1].id, instrument_id: instA.provider_key, side: "BUY", status: "pending", order_date: today, confirm_date: null, expected_confirm_date: Domain.addTradingDays(today, 1), amount: 8000, shares: null, nav: null, fee: 0, net_amount: 8000, note: "在途待确认演示", is_demo: true },
+        ];
+        var newBals = [];
+        if (incInsts.length) {
+          var mi = incInsts[0];
+          newBals.push(
+            { id: allocTmp(), instrument_id: mi.provider_key, account_id: accs[2].id, snapshot_date: addDaysIso(today, -10), balance: 20000, flow_amount: 20000, is_demo: true },
+            { id: allocTmp(), instrument_id: mi.provider_key, account_id: accs[2].id, snapshot_date: addDaysIso(today, -1), balance: 20035, flow_amount: 0, is_demo: true }
+          );
+        }
+        var newQuotas = [
+          { id: allocTmp(), instrument_id: instA.provider_key, channel: "微众银行", status: "available", quota_amount: null, raw_text: "页面显示今日有额度（演示）", captured_at: Domain.nowLocalIso(), source: "manual", ttl_minutes: 240, note: "演示", is_demo: true },
+          { id: allocTmp(), instrument_id: instA.provider_key, channel: "招商银行", status: "limited", quota_amount: 5000, raw_text: "历史快照剩余 5000 元（演示）", captured_at: new Date(Date.now() - 5 * 3600 * 1000).toISOString(), source: "manual", ttl_minutes: 30, note: "演示", is_demo: true },
+        ];
+        var newRules = [{ id: allocTmp(), name: "演示：万份收益阈值观察", metric: incInsts.length ? "wanshou" : "drawdown_60d_pct", operator: "lt", threshold: 0.21, instrument_id: incInsts.length ? incInsts[0].provider_key : instA.provider_key, cooldown_minutes: 120, enabled: true, is_demo: true }];
+
+        newAccs.forEach(function (a) { s.accounts.push(a); });
+        newTxs.forEach(function (t) { s.transactions.push(t); });
+        newBals.forEach(function (b) { s.balances.push(b); });
+        newQuotas.forEach(function (q) { s.quotas.push(q); });
+        newRules.forEach(function (r) { s.rules.push(r); });
+        s.next_id = nextId;
+        return { ok: true, message: "已载入浏览器本地演示账本（只存在此浏览器，可随时清除）" };
+      });
     },
     clearDemo: function () {
       if (this.mode === "live") return this._req("POST", "api/demo/clear");
-      // 只清理显式 is_demo=true 的条目，绝不靠金额/日期猜测用户数据
-      this.state.transactions = this.state.transactions.filter(function (t) { return !t.is_demo; });
-      this.state.balances = (this.state.balances || []).filter(function (b) { return !b.is_demo; });
-      this.state.quotas = this.state.quotas.filter(function (q) { return !q.is_demo; });
-      this.state.rules = this.state.rules.filter(function (r) { return !r.is_demo; });
-      this._saveLocal();
-      return Promise.resolve({ ok: true, message: "已清除演示数据，你的真实账本保持不变" });
+      return this._runLocal(function (s) {
+        s.transactions = s.transactions.filter(function (t) { return t.is_demo !== true; });
+        s.balances = (s.balances || []).filter(function (b) { return b.is_demo !== true; });
+        s.quotas = s.quotas.filter(function (q) { return q.is_demo !== true; });
+        s.rules = s.rules.filter(function (r) { return r.is_demo !== true; });
+        s.accounts = s.accounts.filter(function (a) {
+          if (a.is_demo !== true && String(a.name || "").indexOf("演示·") !== 0) return true;
+          var used = s.transactions.some(function (t) { return Number(t.account_id) === Number(a.id); }) ||
+            (s.balances || []).some(function (b) { return Number(b.account_id || 0) === Number(a.id); });
+          return used;
+        });
+        return { ok: true, message: "已清除演示数据，你的真实账本保持不变" };
+      });
     },
 
     getSettings: function () {
       if (this.mode === "live") return this._req("GET", "api/settings");
-      return Promise.resolve(Object.assign({ notify_channel: "inapp", smtp_pass: "" }, this.state.settings));
+      return Promise.resolve(cleanSettings(this.state.settings));
     },
     saveSettings: function (obj) {
       if (this.mode === "live") return this._req("PUT", "api/settings", obj);
-      this.state.settings = Object.assign({}, this.state.settings, obj);
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      obj = obj || {};
+      return this._runLocal(function (s) {
+        s.settings = cleanSettings({
+          theme: obj.theme !== undefined ? obj.theme : (s.settings || {}).theme,
+          color_scheme: obj.color_scheme !== undefined ? obj.color_scheme : (s.settings || {}).color_scheme,
+        });
+        return { ok: true };
+      });
     },
     testNotify: function () {
       if (this.mode === "live") return this._req("POST", "api/settings/test-notify");
-      return Promise.resolve({ ok: true, message: "已写入本页站内消息（静态模式提醒规则保存在当前浏览器，打开页面时可检查触发）" });
+      return this._runLocal(function (s) {
+        s.alert_events.unshift({
+          id: allocId(s), rule_id: null, title: "推送测试（站内演示）",
+          message: "这是一条测试提醒，只写入当前浏览器的站内消息中心，不经过外部推送通道。",
+          severity: "info", category: "system", dedup_key: "test:" + Date.now(),
+          triggered_at: new Date().toISOString(), delivered: false, ack: false,
+        });
+        return { ok: true, message: "已写入本页站内消息（静态模式提醒规则保存在当前浏览器，打开页面时可检查触发）" };
+      });
     },
     fetchLogs: function () {
       if (this.mode === "live") return this._req("GET", "api/fetch-logs?limit=60");
@@ -824,18 +1222,63 @@
           return this._req("POST", "api/navs/manual", { instrument_id: inst.id, date: date, unit_nav: unitNav || null, wanshou: (wanshou === "" || wanshou === undefined) ? null : wanshou, yield7d_pct: (yield7d === "" || yield7d === undefined) ? null : yield7d });
         }.bind(this));
       }
-      if (unitNav) {
-        this.state.custom_navs[instKey] = this.state.custom_navs[instKey] || {};
-        this.state.custom_navs[instKey][date] = Number(unitNav);
-      }
-      if (wanshou !== null && wanshou !== undefined && wanshou !== "") {
-        this.state.custom_incomes[instKey] = this.state.custom_incomes[instKey] || {};
-        this.state.custom_incomes[instKey][date] = { wanshou: Number(wanshou), yield7d_pct: yield7d !== null && yield7d !== "" ? Number(yield7d) : null };
-      }
-      this._saveLocal();
-      return Promise.resolve({ ok: true });
+      var self = this;
+      return this._runLocal(function (s) {
+        var d = normDateIso(date);
+        if (!d) throw new Error("净值日期格式无效");
+        var before = self._localInstrumentsFull().find(function (i) { return i.provider_key === String(instKey) || String(i.id) === String(instKey); });
+        var pkey = before ? before.provider_key : String(instKey);
+        if (unitNav) {
+          s.custom_navs[pkey] = s.custom_navs[pkey] || {};
+          s.custom_navs[pkey][d] = Number(unitNav);
+        }
+        if (wanshou !== null && wanshou !== undefined && wanshou !== "") {
+          s.custom_incomes[pkey] = s.custom_incomes[pkey] || {};
+          s.custom_incomes[pkey][d] = { wanshou: Number(wanshou), yield7d_pct: yield7d !== null && yield7d !== "" && yield7d !== undefined ? Number(yield7d) : null };
+        }
+
+        // 本地补录净值后顺带尝试自动确认已到期待确认流水，超卖不硬崩
+        var mergedInst = self._localInstrumentsFull().find(function (i) { return i.provider_key === pkey; });
+        var pm = (mergedInst && mergedInst.price_map) || {};
+        var autoConfirmed = 0;
+        var pend = s.transactions.filter(function (t) { return t.status === "pending" && String(t.instrument_id) === pkey; })
+          .sort(function (a, b) { return a.order_date < b.order_date ? -1 : (a.order_date > b.order_date ? 1 : Number(a.id) - Number(b.id)); });
+        pend.forEach(function (t) {
+          if (!t.expected_confirm_date) return;
+          var navDate = Object.keys(pm).filter(function (k) { return k >= t.expected_confirm_date && k <= d && pm[k] !== null && Number(pm[k]) > 0; }).sort()[0];
+          if (!navDate) return;
+          var navPrice = Number(pm[navDate]);
+          try {
+            var rf = Domain.resolveConfirmedFields(t.side, t.amount, t.shares, navPrice, t.fee);
+            if (t.side === "SELL") {
+              var cand = Object.assign({}, t, { status: "confirmed", confirm_date: navDate, shares: rf.shares, net_amount: rf.net_amount, nav: rf.nav });
+              var chk = Domain.checkNoOversell(s.transactions.filter(function (x) { return Number(x.id) !== Number(t.id); }), cand);
+              if (!chk.ok) {
+                s.alert_events.unshift({
+                  id: allocId(s), rule_id: null, title: "自动确认跳过：超卖风险",
+                  message: "流水 #" + t.id + " 在净值日 " + navDate + " 自动确认时跳过：" + chk.message,
+                  severity: "warning", category: "ledger", dedup_key: "auto_skip_oversell:" + t.id + ":" + navDate,
+                  triggered_at: Domain.nowLocalIso(), delivered: false, ack: false,
+                });
+                return;
+              }
+            }
+            Object.assign(t, { status: "confirmed", confirm_date: navDate, shares: rf.shares, nav: rf.nav, net_amount: rf.net_amount });
+            autoConfirmed++;
+          } catch (e) {}
+        });
+        return { ok: true, auto_confirmed: autoConfirmed };
+      });
     },
   };
+
+  if (root && typeof root.addEventListener === "function") {
+    root.addEventListener("storage", function (e) {
+      if (e && e.key === LS_KEY) {
+        try { Api.state = Api._loadLocal(); } catch (err) {}
+      }
+    });
+  }
 
   root.NavApi = Api;
 })(window);

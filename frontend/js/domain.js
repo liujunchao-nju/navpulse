@@ -189,14 +189,154 @@
     return [vd, vv];
   }
 
+  function isEmptyVal(v) { return v === null || v === undefined || v === ""; }
+
+  function resolveConfirmedFields(side, amount, shares, nav, fee) {
+    fee = Number(fee || 0);
+    if (!isFinite(fee)) throw new Error("手续费必须有限");
+    if (side === "DIVIDEND") {
+      if (isEmptyVal(amount)) throw new Error("分红必须填写大于 0 的分红金额");
+      var da = Number(amount);
+      if (!isFinite(da) || da <= 0) throw new Error("分红必须填写大于 0 的分红金额");
+      return { shares: 0, net_amount: r2(da), nav: null };
+    }
+    if (isEmptyVal(nav)) throw new Error("确认净值必须大于 0");
+    var navF = Number(nav);
+    if (!isFinite(navF) || navF <= 0) throw new Error("确认净值必须大于 0");
+    if (side === "BUY") {
+      var sh;
+      if (isEmptyVal(shares)) {
+        if (isEmptyVal(amount)) throw new Error("申购确认需要金额+净值或份额+净值");
+        var am = Number(amount);
+        if (!isFinite(am) || am <= 0) throw new Error("申购金额必须大于 0");
+        sh = r2(Math.max(0, am - fee) / navF);
+      } else {
+        sh = Number(shares);
+        if (!isFinite(sh) || sh <= 0) throw new Error("确认份额必须大于 0");
+      }
+      var netB = !isEmptyVal(amount) ? r2(Number(amount)) : r2(sh * navF + fee);
+      if (!isFinite(netB)) throw new Error("申购金额无效");
+      return { shares: r4(sh), net_amount: Math.max(0, netB), nav: navF };
+    }
+    if (side === "SELL") {
+      var shS;
+      if (isEmptyVal(shares)) {
+        if (isEmptyVal(amount)) throw new Error("赎回确认需要份额或有效金额与净值");
+        var amS = Number(amount);
+        if (!isFinite(amS) || amS <= 0) throw new Error("赎回金额必须大于 0");
+        shS = r4(amS / navF);
+      } else {
+        shS = Number(shares);
+        if (!isFinite(shS) || shS <= 0) throw new Error("赎回份额必须大于 0");
+      }
+      if (!isFinite(shS) || shS <= 0) throw new Error("赎回份额无效");
+      var netS = Math.max(0, r2(shS * navF - fee));
+      return { shares: r4(shS), net_amount: netS, nav: navF };
+    }
+    throw new Error("不支持的流水方向 " + side);
+  }
+
+  function checkNoOversell(existingConfirmedTxs, candidateTx) {
+    if (!candidateTx) return { ok: true };
+    var iid = String(candidateTx.instrument_id), aid = Number(candidateTx.account_id || 0);
+    var list = (existingConfirmedTxs || []).filter(function (t) {
+      return String(t.instrument_id) === iid && Number(t.account_id || 0) === aid && (t.status || "confirmed") === "confirmed";
+    });
+    if ((candidateTx.status || "confirmed") === "confirmed") list = list.concat([candidateTx]);
+    list.sort(function (a, b) {
+      var da = String(a.confirm_date || ""), db = String(b.confirm_date || "");
+      if (da < db) return -1; if (da > db) return 1;
+      var ia = String(a.id), ib = String(b.id);
+      if (ia < ib) return -1; if (ia > ib) return 1;
+      return 0;
+    });
+    var cur = 0;
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i], sh = Number(t.shares || 0);
+      if (t.side === "BUY") cur += sh;
+      else if (t.side === "SELL") {
+        if (sh - cur > 1e-6) {
+          return { ok: false, message: "卖出份额超过当时可用持仓（当时可用 " + r4(Math.max(0, cur)) + " 份，拟卖出 " + sh + " 份）" };
+        }
+        cur -= sh;
+        if (cur < 0 && cur > -1e-6) cur = 0;
+      }
+    }
+    return { ok: true };
+  }
+
+  // 余额型唯一真源逐日重放：流水增减余额，人工快照同日校准差额计入资本流而不虚增收益
+  function replayBalanceTimeline(txs, manualSnaps, startDayNum, endDayNum) {
+    var startDay = typeof startDayNum === "string" ? dparse(startDayNum) : startDayNum;
+    var endDay = typeof endDayNum === "string" ? dparse(endDayNum) : endDayNum;
+    var conf = (txs || []).filter(function (t) {
+      return (t.status || "confirmed") === "confirmed" && t.confirm_date && isFinite(dparse(t.confirm_date));
+    });
+    var snaps = (manualSnaps || []).filter(function (b) {
+      return b.snapshot_date && isFinite(dparse(b.snapshot_date));
+    });
+    var allDays = conf.map(function (t) { return dparse(t.confirm_date); }).concat(snaps.map(function (b) { return dparse(b.snapshot_date); }));
+    if (isFinite(startDay)) allDays.push(startDay);
+    if (allDays.length) startDay = Math.min.apply(null, allDays);
+    if (!isFinite(endDay)) endDay = startDay;
+
+    var txByDay = {}, snapByDay = {};
+    conf.forEach(function (t) {
+      var d = dparse(t.confirm_date);
+      if (d < startDay || d > endDay) return;
+      (txByDay[d] = txByDay[d] || []).push(t);
+    });
+    snaps.forEach(function (b, idx) {
+      var d = dparse(b.snapshot_date);
+      if (d < startDay || d > endDay) return;
+      (snapByDay[d] = snapByDay[d] || []).push({ b: b, ord: idx });
+    });
+
+    var records = [], bal = 0, prevMv = 0, netInvestedAll = 0, minBal = 0, divIncome = 0;
+    for (var cur = startDay; cur <= endDay; cur++) {
+      var dayTxBalDelta = 0, dayTxPrincipalCf = 0, list = txByDay[cur] || [];
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i];
+        var amt = t.amount !== undefined && t.amount !== null ? Number(t.amount) : (t.net_amount !== undefined && t.net_amount !== null ? Number(t.net_amount) : 0);
+        if (!isFinite(amt)) amt = 0;
+        if (t.side === "BUY") { dayTxBalDelta += amt; dayTxPrincipalCf += amt; }
+        else if (t.side === "SELL") { dayTxBalDelta -= amt; dayTxPrincipalCf -= amt; }
+        else if (t.side === "DIVIDEND") { dayTxBalDelta += amt; divIncome += amt; }
+      }
+      var balAfterTx = bal + dayTxBalDelta, dayCf = dayTxPrincipalCf, manualUsed = false;
+      var ms = snapByDay[cur];
+      if (ms && ms.length) {
+        var best = ms[0];
+        for (var mi = 1; mi < ms.length; mi++) {
+          var curId = Number(ms[mi].b.id || 0), bestId = Number(best.b.id || 0);
+          if (curId > bestId || (curId === bestId && ms[mi].ord > best.ord)) best = ms[mi];
+        }
+        var mbal = Number(best.b.balance);
+        if (isFinite(mbal)) { bal = mbal; dayCf = dayTxPrincipalCf + (bal - balAfterTx); manualUsed = true; }
+      }
+      if (!manualUsed) bal = balAfterTx;
+      var mv = bal, gain = mv - prevMv - dayCf;
+      records.push({ date: cur, dateIso: fromDayNum(cur), bal: bal, mv: mv, cf: dayCf, cf_ext: dayCf, gain: gain });
+      netInvestedAll += dayCf;
+      if (mv < minBal) minBal = mv;
+      prevMv = mv;
+    }
+    return { records: records, endBal: bal, netInvestedAll: netInvestedAll, minBal: minBal, divIncome: divIncome };
+  }
+
   function replayStep(st, t) {
     var side = t.side, sh = Number(t.shares || 0), net = Number(t.net_amount || 0);
     if (side === "BUY") { st.shares += sh; st.cost += net; }
     else if (side === "SELL") {
-      if (sh - st.shares > 1e-6) throw new Error("卖出份额超过当前持仓");
+      var effSh = sh, effNet = net;
+      if (sh - st.shares > 1e-6) {
+        st.oversellAnomaly = true;
+        effSh = Math.max(0, st.shares);
+        effNet = sh > 0 ? net * (effSh / sh) : 0;
+      }
       var avg = st.shares > 0 ? st.cost / st.shares : 0;
-      st.realized += net - avg * sh;
-      st.shares -= sh; st.cost -= avg * sh;
+      st.realized += effNet - avg * effSh;
+      st.shares -= effSh; st.cost -= avg * effSh;
       if (st.shares <= 1e-9) { st.shares = 0; st.cost = 0; }
     } else if (side === "DIVIDEND") { st.div += net; }
     else throw new Error("不支持的流水方向 " + side);
@@ -215,11 +355,12 @@
   }
 
   function sortedConfirmedTx(txs) {
-    return txs.filter(function (t) { return (t.status || "confirmed") === "confirmed"; })
+    return txs.filter(function (t) { return (t.status || "confirmed") === "confirmed" && t.confirm_date; })
       .sort(function (a, b) {
         var da = dparse(a.confirm_date), db = dparse(b.confirm_date);
         if (da !== db) return da - db;
-        return String(a.id).localeCompare(String(b.id));
+        var ia = String(a.id), ib = String(b.id);
+        return ia < ib ? -1 : (ia > ib ? 1 : 0);
       });
   }
 
@@ -284,61 +425,6 @@
     return out;
   }
 
-  function exactDailyTimeline(instrumentsMap, txsAll, balsAll, baselineNum, anchorNum, groups) {
-    var dates = [];
-    for (var dn = baselineNum; dn <= anchorNum; dn++) dates.push(dn);
-    var mvMap = {}, cfMap = {};
-    dates.forEach(function (d) { mvMap[d] = 0; cfMap[d] = 0; });
-
-    Object.keys(groups).forEach(function (gkey) {
-      var iid = groups[gkey].iid, aid = groups[gkey].aid;
-      var inst = instrumentsMap[iid];
-      var rawTxs = txsAll.filter(function (t) { return String(t.instrument_id) === iid && Number(t.account_id) === aid; });
-      var tList = sortedConfirmedTx(rawTxs);
-      var bList = balsAll.filter(function (b) { return String(b.instrument_id) === iid && Number(b.account_id || 0) === aid; });
-      if (isBalanceBased(inst)) {
-        var bals = bList.map(function (b) { return [dparse(b.snapshot_date), Number(b.balance)]; }).sort(function (a, b) { return a[0] - b[0]; });
-        var flows = {};
-        bList.forEach(function (b) { var k = dparse(b.snapshot_date); flows[k] = (flows[k] || 0) + Number(b.flow_amount || 0); });
-        dates.forEach(function (dt) {
-          var bal = 0;
-          for (var i = 0; i < bals.length; i++) { if (bals[i][0] <= dt) bal = bals[i][1]; else break; }
-          mvMap[dt] += bal;
-          cfMap[dt] += (flows[dt] || 0);
-        });
-      } else {
-        var pm = {};
-        Object.keys(inst.price_map || {}).forEach(function (k) { if (inst.price_map[k] !== null) pm[dparse(k)] = Number(inst.price_map[k]); });
-        tList.forEach(function (t) { var cd = dparse(t.confirm_date); if (t.nav && !(cd in pm)) pm[cd] = Number(t.nav); });
-        var pser = Object.keys(pm).map(Number).sort(function (a, b) { return a - b; }).map(function (k) { return [k, pm[k]]; });
-        var txByDay = {};
-        tList.forEach(function (t) { var cd = dparse(t.confirm_date); (txByDay[cd] = txByDay[cd] || []).push(t); });
-        var st = { shares: 0, cost: 0, realized: 0, div: 0 };
-        // 与 Python _compute_exact_daily 一致：先重放到 baseline 日终的全部流水，之后逐日增量重放
-        tList.forEach(function (t) { if (dparse(t.confirm_date) <= baselineNum) replayStep(st, t); });
-        dates.forEach(function (dt) {
-          if (dt > baselineNum) {
-            (txByDay[dt] || []).forEach(function (t) { replayStep(st, t); });
-          }
-          var p = latestOnOrBefore(pser, dt)[1];
-          if (p === null || p === undefined) p = st.shares > 0 ? st.cost / st.shares : 0;
-          mvMap[dt] += st.shares * p;
-          var f = 0;
-          if (dt > baselineNum) (txByDay[dt] || []).forEach(function (t) { f += txFlowForGain(t); });
-          cfMap[dt] += f;
-        });
-      }
-    });
-    var out = [], prevMv = 0;
-    dates.forEach(function (dt) {
-      var mv = mvMap[dt], cf = cfMap[dt];
-      var gain = dt === baselineNum ? 0 : mv - prevMv - cf;
-      out.push({ date: fromDayNum(dt), mv: mv, cf: cf, gain: gain });
-      prevMv = mv;
-    });
-    return out;
-  }
-
   function computePortfolio(data) {
     var anchorIso = data.anchor_date, startIso = data.start_date;
     var anchor = dparse(anchorIso), start = dparse(startIso);
@@ -346,11 +432,15 @@
     var baseline = start - 1, periodDays = anchor - baseline;
     var instruments = {};
     (data.instruments || []).forEach(function (i) { instruments[String(i.id)] = i; });
-    var txsAll = data.transactions || [], balsAll = data.balances || [], quotasAll = data.quotas || [];
+    var txsAll = data.transactions || [], balsAll = data.balances || [];
     var groupsMap = {};
     txsAll.forEach(function (t) {
       var iid = String(t.instrument_id);
       if (!instruments[iid] || t.status === "cancelled") return;
+      var inWindowScope = t.status === "pending"
+        ? (t.order_date && dparse(t.order_date) <= anchor)
+        : (t.confirm_date && dparse(t.confirm_date) <= anchor);
+      if (!inWindowScope) return;
       var aid = Number(t.account_id || 0);
       var gk = iid + "||" + aid;
       groupsMap[gk] = groupsMap[gk] || { iid: iid, aid: aid };
@@ -359,7 +449,7 @@
       var iid = String(b.instrument_id);
       if (!instruments[iid]) return;
       var inst = instruments[iid];
-      if (isBalanceBased(inst)) {
+      if (isBalanceBased(inst) && b.snapshot_date && dparse(b.snapshot_date) <= anchor) {
         var aid = Number(b.account_id || 0);
         groupsMap[iid + "||" + aid] = groupsMap[iid + "||" + aid] || { iid: iid, aid: aid };
       }
@@ -369,83 +459,92 @@
       if (ga.iid < gb.iid) return -1; if (ga.iid > gb.iid) return 1; return ga.aid - gb.aid;
     });
 
-    var positions = [];
+    var positions = [], groupDaily = {}, groupMeta = {};
     groupKeys.forEach(function (gk) {
       var iid = groupsMap[gk].iid, aid = groupsMap[gk].aid, inst = instruments[iid];
       var unitKind = inst.unit_kind || "nav", balanceBased = isBalanceBased(inst);
-      var rawTxs = txsAll.filter(function (t) { return String(t.instrument_id) === iid && Number(t.account_id) === aid && t.status !== "cancelled"; });
-      var tList = sortedConfirmedTx(rawTxs);
-      var bList = balsAll.filter(function (b) { return String(b.instrument_id) === iid && Number(b.account_id || 0) === aid; });
-      var bFlowBy = {};
-      bList.forEach(function (b) { var k = dparse(b.snapshot_date); bFlowBy[k] = (bFlowBy[k] || 0) + Number(b.flow_amount || 0); });
+      var currency = inst.currency || "CNY";
+      var rawTxs = txsAll.filter(function (t) { return String(t.instrument_id) === iid && Number(t.account_id || 0) === aid && t.status !== "cancelled"; });
+      var tList = sortedConfirmedTx(rawTxs.filter(function (t) { return t.confirm_date && dparse(t.confirm_date) <= anchor; }));
+      var bList = balsAll.filter(function (b) { return String(b.instrument_id) === iid && Number(b.account_id || 0) === aid && b.snapshot_date && dparse(b.snapshot_date) <= anchor; });
 
-      var actDates = tList.map(function (t) { return dparse(t.confirm_date); }).concat(Object.keys(bFlowBy).map(Number));
+      var actDates = tList.map(function (t) { return dparse(t.confirm_date); })
+        .concat(bList.map(function (b) { return dparse(b.snapshot_date); }));
       var firstDay = actDates.length ? Math.min.apply(null, actDates) : baseline;
       var tlStart = Math.min(firstDay, baseline);
 
-      var pm = {}, priceSeries = [];
-      if (!balanceBased) {
+      var pm = {}, priceSeries = [], byDate = {}, st = { shares: 0, cost: 0, realized: 0, div: 0 };
+      var netInvestedAll = 0, extNetInvestedAll = 0, divIncome = 0, xirrAllCfs = [];
+      if (balanceBased) {
+        var rb = replayBalanceTimeline(tList, bList, tlStart, anchor);
+        rb.records.forEach(function (rec) {
+          byDate[rec.date] = { date: rec.date, mv: rec.mv, cf: rec.cf, cf_ext: rec.cf_ext, gain: rec.gain, shares: rec.mv !== 0 ? 1 : 0 };
+          netInvestedAll += rec.cf;
+          extNetInvestedAll += rec.cf_ext;
+          if (rec.cf_ext !== 0) xirrAllCfs.push([rec.dateIso, -rec.cf_ext]);
+        });
+        divIncome = rb.divIncome;
+      } else {
         Object.keys(inst.price_map || {}).forEach(function (k) { if (inst.price_map[k] !== null && inst.price_map[k] !== undefined) pm[dparse(k)] = Number(inst.price_map[k]); });
         tList.forEach(function (t) { var cd = dparse(t.confirm_date); if (t.nav && !(cd in pm)) pm[cd] = Number(t.nav); });
         priceSeries = Object.keys(pm).map(Number).sort(function (a, b) { return a - b; }).map(function (k) { return [k, pm[k]]; });
-      } else {
-        priceSeries = bList.map(function (b) { return [dparse(b.snapshot_date), Number(b.balance)]; }).sort(function (a, b) { return a - b; });
-      }
-
-      var flowsBy = {}, invCfBy = {};
-      tList.forEach(function (t) {
-        var cd = dparse(t.confirm_date);
-        flowsBy[cd] = (flowsBy[cd] || 0) + txFlowForGain(t);
-        invCfBy[cd] = (invCfBy[cd] || 0) + (-txFlowIntoPortfolio(t));
-      });
-
-      var st = { shares: 0, cost: 0, realized: 0, div: 0 }, txByDay = {};
-      tList.forEach(function (t) { var cd = dparse(t.confirm_date); (txByDay[cd] = txByDay[cd] || []).push(t); });
-      var byDate = {}, prevMv = 0;
-      for (var cur = tlStart; cur <= anchor; cur++) {
-        (txByDay[cur] || []).forEach(function (t) { replayStep(st, t); });
-        var mv = 0, dayCf = 0, invCf = 0;
-        if (balanceBased) {
-          for (var bi = 0; bi < priceSeries.length; bi++) { if (priceSeries[bi][0] <= cur) mv = priceSeries[bi][1]; else break; }
-          dayCf = bFlowBy[cur] || 0; invCf = -dayCf;
-        } else {
+        var flowsBy = {}, extBy = {}, txByDay = {};
+        tList.forEach(function (t) {
+          var cd = dparse(t.confirm_date);
+          flowsBy[cd] = (flowsBy[cd] || 0) + txFlowForGain(t);
+          extBy[cd] = (extBy[cd] || 0) + txFlowIntoPortfolio(t);
+          (txByDay[cd] = txByDay[cd] || []).push(t);
+        });
+        var prevMv = 0;
+        for (var cur = tlStart; cur <= anchor; cur++) {
+          (txByDay[cur] || []).forEach(function (t) { replayStep(st, t); });
           var pval = latestOnOrBefore(priceSeries, cur)[1];
           if (pval === null || pval === undefined) pval = st.shares > 0 ? st.cost / st.shares : 0;
-          mv = st.shares * pval;
-          dayCf = flowsBy[cur] || 0; invCf = invCfBy[cur] || 0;
+          var mv = st.shares * pval, dayCf = flowsBy[cur] || 0, dayCfExt = extBy[cur] || 0;
+          byDate[cur] = { date: cur, mv: mv, cf: dayCf, cf_ext: dayCfExt, gain: mv - prevMv - dayCf, shares: st.shares };
+          netInvestedAll += dayCf;
+          extNetInvestedAll += dayCfExt;
+          prevMv = mv;
         }
-        byDate[cur] = { date: cur, mv: mv, cf: dayCf, inv_cf: invCf, gain: mv - prevMv - dayCf, shares: st.shares };
-        prevMv = mv;
+        tList.forEach(function (t) {
+          var cf = -txFlowIntoPortfolio(t);
+          if (!t.is_transfer && Math.abs(cf) > 1e-12) xirrAllCfs.push([t.confirm_date, cf]);
+        });
       }
+      groupDaily[gk] = byDate;
+      groupMeta[gk] = { currency: currency, balanceBased: balanceBased };
+
       var anchorRec = byDate[anchor], baseRec = byDate[baseline];
       var baseMv = baseRec ? baseRec.mv : 0, mvEnd = anchorRec.mv;
       var window = [];
       for (var wd = baseline + 1; wd <= anchor; wd++) window.push(byDate[wd]);
       var periodGain = window.reduce(function (a, r) { return a + r.gain; }, 0);
-      var netInvestedAll = Object.keys(byDate).map(Number).reduce(function (a, k) { return a + byDate[k].cf; }, 0);
+      var periodExternalFlow = window.reduce(function (a, r) { return a + r.cf_ext; }, 0);
 
-      var shares, costTotal, avgCost, realizedPnl, divIncome, floatPnl, totalPnl, reconcileDiff, cfsForXirr;
+      var shares, costTotal, avgCost, realizedPnl, floatPnl, totalPnl, reconcileDiff, cfsForXirr = xirrAllCfs.slice();
       if (balanceBased) {
-        shares = mvEnd !== 0 ? 1 : 0; costTotal = netInvestedAll; avgCost = 0; realizedPnl = 0; divIncome = 0;
-        floatPnl = mvEnd - netInvestedAll; totalPnl = floatPnl; reconcileDiff = 0;
-        cfsForXirr = Object.keys(bFlowBy).map(Number).sort(function (a, b) { return a - b; })
-          .filter(function (cd) { return bFlowBy[cd] !== 0; }).map(function (cd) { return [fromDayNum(cd), -bFlowBy[cd]]; });
+        shares = mvEnd !== 0 ? 1 : 0; costTotal = netInvestedAll; avgCost = 0; realizedPnl = 0;
+        floatPnl = mvEnd - costTotal; totalPnl = floatPnl; reconcileDiff = 0;
       } else {
+        divIncome = st.div;
         shares = st.shares; costTotal = st.cost; avgCost = shares > 0 ? costTotal / shares : 0;
-        realizedPnl = st.realized; divIncome = st.div;
+        realizedPnl = st.realized;
         floatPnl = mvEnd - costTotal; totalPnl = floatPnl + realizedPnl + divIncome;
         reconcileDiff = (mvEnd - netInvestedAll) - totalPnl;
         if (Math.abs(reconcileDiff) < 1e-6) reconcileDiff = 0;
-        cfsForXirr = [];
-        tList.forEach(function (t) {
-          var cf = -txFlowIntoPortfolio(t);
-          if (!t.is_transfer && Math.abs(cf) > 1e-12) cfsForXirr.push([t.confirm_date, cf]);
-        });
       }
+
 
       var xirrCfs = cfsForXirr.filter(function (c) { return Math.abs(c[1]) > 1e-12; });
       if (mvEnd > 0) xirrCfs.push([anchorIso, mvEnd]);
       var xv = xirr(xirrCfs);
+
+      var pxCfs = [];
+      if (baseMv > 0) pxCfs.push([fromDayNum(baseline), -baseMv]);
+      window.forEach(function (r) { if (r.cf_ext !== 0) pxCfs.push([fromDayNum(r.date), -r.cf_ext]); });
+      if (mvEnd > 0) pxCfs.push([anchorIso, mvEnd]);
+      var px = xirr(pxCfs);
+
       var flowsForDietz = window.filter(function (r) { return Math.abs(r.cf) > 1e-12; })
         .map(function (r) { return [Math.max(0, Math.min(periodDays, r.date - baseline)), r.cf]; });
       var dv = modifiedDietz(baseMv, mvEnd, flowsForDietz, periodDays, false);
@@ -457,22 +556,26 @@
         curPrice = lp[1] !== null && lp[1] !== undefined ? lp[1] : (shares > 0 ? costTotal / shares : 0);
         priceDateStr = lp[0] !== null ? fromDayNum(lp[0]) : null;
       } else {
-        var lbs = bList.map(function (b) { return dparse(b.snapshot_date); }).filter(function (d) { return d <= anchor; });
-        priceDateStr = lbs.length ? fromDayNum(Math.max.apply(null, lbs)) : null;
+        var lbs = bList.map(function (b) { return dparse(b.snapshot_date); });
+        priceDateStr = anchorRec ? fromDayNum(anchor) : null;
+        if (lbs.length) priceDateStr = fromDayNum(Math.max.apply(null, lbs));
       }
 
-      var running = 0, cleanSeries = window.map(function (r) {
-        running += r.gain;
-        return { date: fromDayNum(r.date), mv: r2(r.mv), gain: r2(r.gain), cum_gain: r2(running) };
+      var cumRaw = 0, prevCumR = 0, cleanSeries = window.map(function (r) {
+        cumRaw += r.gain;
+        var cumR = r2(cumRaw);
+        var gR = r2(cumR - prevCumR);
+        prevCumR = cumR;
+        return { date: fromDayNum(r.date), mv: r2(r.mv), gain: gR, cum_gain: cumR };
       });
-      var inTransit = rawTxs.filter(function (t) { return t.status === "pending" && t.side === "BUY"; })
+      var inTransit = rawTxs.filter(function (t) { return t.status === "pending" && t.side === "BUY" && t.order_date && dparse(t.order_date) <= anchor; })
         .reduce(function (a, t) { return a + Number(t.amount || t.net_amount || 0); }, 0);
       var accName = "未指定账户";
       (data.accounts || []).forEach(function (a) { if (Number(a.id) === aid) accName = a.name; });
 
       positions.push({
         key: iid + ":" + aid, instrument_id: iid, account_id: aid, account_name: aid ? accName : "未指定账户",
-        name: inst.name || "", asset_type: inst.asset_type || "", unit_kind: unitKind,
+        name: inst.name || "", asset_type: inst.asset_type || "", unit_kind: unitKind, currency: currency,
         manager_org: inst.manager_org || "", channel_org: inst.channel_org || "",
         share_code: inst.share_code || "", fund_code: inst.fund_code || "", reg_code: inst.reg_code || "",
         risk_level: inst.risk_level || "", term_text: inst.term_text || "",
@@ -480,53 +583,61 @@
         current_price: curPrice !== null ? r6(curPrice) : null, price_date: priceDateStr,
         market_value: r2(mvEnd), in_transit: r2(inTransit), float_pnl: r2(floatPnl),
         float_pnl_pct: pnlPct !== null ? r4(pnlPct) : null, realized_pnl: r2(realizedPnl), dividend_income: r2(divIncome),
-        total_pnl: r2(totalPnl), net_invested: r2(netInvestedAll), period_gain: r2(periodGain),
+        total_pnl: r2(totalPnl), net_invested: r2(netInvestedAll), external_net_invested: r2(extNetInvestedAll),
+        period_gain: r2(periodGain), period_external_flow: r2(periodExternalFlow), period_dietz_pct: dv !== null ? r4(dv * 100) : null,
         dietz_pct: dv !== null ? r4(dv * 100) : null, xirr_pct: xv !== null ? r4(xv * 100) : null,
+        period_xirr_pct: px !== null ? r4(px * 100) : null,
+        has_oversell_anomaly: !!st.oversellAnomaly,
         reconcile_diff: r6(reconcileDiff), series: cleanSeries,
       });
     });
 
-    var exact = exactDailyTimeline(instruments, txsAll, balsAll, baseline, anchor, groupsMap);
-    var comboSeries = [], running = 0;
+    // 组合层只汇总 CNY 仓位，外币单列入 other_currencies
+    var cnyKeys = groupKeys.filter(function (gk) { return groupMeta[gk].currency === "CNY"; });
+    var exact = [], prevCnyMv = 0;
+    for (var dt = baseline; dt <= anchor; dt++) {
+      var mSum = 0, cfSum = 0, cfExtSum = 0;
+      cnyKeys.forEach(function (gk) {
+        var r = groupDaily[gk][dt];
+        if (r) { mSum += r.mv; cfSum += r.cf; cfExtSum += r.cf_ext; }
+      });
+      var g = dt === baseline ? 0 : mSum - prevCnyMv - cfSum;
+      exact.push({ date: fromDayNum(dt), mv: mSum, cf: cfSum, cf_ext: cfExtSum, gain: g });
+      prevCnyMv = mSum;
+    }
+    var comboSeries = [], cumRawP = 0, prevCumRP = 0;
     exact.forEach(function (r) {
       if (dparse(r.date) > baseline) {
-        running += r.gain;
-        comboSeries.push({ date: r.date, mv: r2(r.mv), gain: r2(r.gain), cum_gain: r2(running) });
+        cumRawP += r.gain;
+        var cumRP = r2(cumRawP);
+        var gRP = r2(cumRP - prevCumRP);
+        prevCumRP = cumRP;
+        comboSeries.push({ date: r.date, mv: r2(r.mv), gain: gRP, cum_gain: cumRP });
       }
     });
 
-    function sumP(field) { return positions.reduce(function (a, p) { return a + Number(p[field] || 0); }, 0); }
+    var cnyPositions = positions.filter(function (p) { return p.currency === "CNY"; });
+    function sumP(field) { return cnyPositions.reduce(function (a, p) { return a + Number(p[field] || 0); }, 0); }
     var totalMv = sumP("market_value"), totalInTransit = sumP("in_transit");
     var baseMvTotal = exact.length ? exact[0].mv : 0;
-    var periodCfTotal = exact.filter(function (r) { return dparse(r.date) > baseline; }).reduce(function (a, r) { return a + r.cf; }, 0);
+    var endMvCny = exact.length ? exact[exact.length - 1].mv : 0;
     var periodGainTotal = exact.filter(function (r) { return dparse(r.date) > baseline; }).reduce(function (a, r) { return a + r.gain; }, 0);
     var netInvestedTotal = sumP("net_invested");
+    var periodExtFlowTotal = sumP("period_external_flow");
+    var extNetInvestedTotal = sumP("external_net_invested");
 
-    var allCfs = {};
-    txsAll.forEach(function (t) {
-      if ((t.status || "confirmed") !== "confirmed" || t.is_transfer) return;
-      var inst = instruments[String(t.instrument_id)];
-      if (inst && isBalanceBased(inst)) return;
-      var cd = dparse(t.confirm_date);
-      allCfs[cd] = (allCfs[cd] || 0) + (-txFlowIntoPortfolio(t));
-    });
-    balsAll.forEach(function (b) {
-      var inst = instruments[String(b.instrument_id)];
-      if (!inst || !isBalanceBased(inst)) return;
-      var fl = Number(b.flow_amount || 0);
-      if (fl) { var bd = dparse(b.snapshot_date); allCfs[bd] = (allCfs[bd] || 0) - fl; }
-    });
-    var cxCfs = Object.keys(allCfs).map(Number).sort(function (a, b) { return a - b; })
-      .filter(function (k) { return Math.abs(allCfs[k]) > 1e-9; }).map(function (k) { return [fromDayNum(k), allCfs[k]]; });
-    if (totalMv > 0) cxCfs.push([anchorIso, totalMv]);
-    var cx = xirr(cxCfs);
+    var pxCfs = [];
+    if (baseMvTotal > 0) pxCfs.push([fromDayNum(baseline), -baseMvTotal]);
+    exact.forEach(function (r) { if (dparse(r.date) > baseline && r.cf_ext !== 0) pxCfs.push([r.date, -r.cf_ext]); });
+    if (endMvCny > 0) pxCfs.push([anchorIso, endMvCny]);
+    var cx = xirr(pxCfs);
     var cdFlows = exact.filter(function (r) { return dparse(r.date) > baseline && Math.abs(r.cf) > 1e-12; })
       .map(function (r) { return [Math.max(0, Math.min(periodDays, dparse(r.date) - baseline)), r.cf]; });
-    var cdietz = modifiedDietz(baseMvTotal, totalMv, cdFlows, periodDays, false);
+    var cdietz = modifiedDietz(baseMvTotal, endMvCny, cdFlows, periodDays, false);
 
     var byAt = {}, byCh = {};
     positions.forEach(function (p) {
-      if (p.market_value <= 0 && p.shares <= 0 && p.in_transit <= 0) return;
+      if (!(p.market_value > 0 || p.shares > 1e-6 || p.in_transit > 0 || Math.abs(p.period_gain) > 0.005)) return;
       [[byAt, p.asset_type], [byCh, p.channel_org || "未标渠道"]].forEach(function (pair) {
         var b = pair[0], k = pair[1];
         b[k] = b[k] || { key: k, market_value: 0, cost_total: 0, period_gain: 0, total_pnl: 0, count: 0 };
@@ -539,6 +650,16 @@
         ["market_value", "cost_total", "period_gain", "total_pnl"].forEach(function (f) { b[k][f] = r2(b[k][f]); });
       });
     });
+    var otherMap = {};
+    positions.forEach(function (p) {
+      if (p.currency === "CNY") return;
+      otherMap[p.currency] = otherMap[p.currency] || { currency: p.currency, market_value: 0, total_pnl: 0 };
+      otherMap[p.currency].market_value += p.market_value;
+      otherMap[p.currency].total_pnl += p.total_pnl;
+    });
+    var otherCurrencies = Object.keys(otherMap).sort().map(function (k) {
+      return { currency: k, market_value: r2(otherMap[k].market_value), total_pnl: r2(otherMap[k].total_pnl) };
+    });
 
     return {
       anchor_date: anchorIso, start_date: startIso,
@@ -546,11 +667,13 @@
         confirmed_market_value: r2(totalMv), in_transit: r2(totalInTransit), total_assets: r2(totalMv + totalInTransit),
         cost_total: r2(sumP("cost_total")), float_pnl: r2(sumP("float_pnl")), realized_pnl: r2(sumP("realized_pnl")),
         dividend_income: r2(sumP("dividend_income")), total_pnl: r2(sumP("total_pnl")), net_invested: r2(netInvestedTotal),
+        external_net_invested: r2(extNetInvestedTotal), period_external_flow: r2(periodExtFlowTotal),
         period_gain: r2(periodGainTotal),
         period_dietz_pct: cdietz !== null ? r4(cdietz * 100) : null,
         period_xirr_pct: cx !== null ? r4(cx * 100) : null,
         reconcile_diff: r6((totalMv - netInvestedTotal) - sumP("total_pnl")),
-        holding_count: positions.filter(function (p) { return p.market_value > 0 || p.in_transit > 0; }).length,
+        holding_count: cnyPositions.filter(function (p) { return p.market_value > 0 || p.in_transit > 0; }).length,
+        other_currencies: otherCurrencies,
       },
       positions: positions, series: comboSeries,
       by_asset_type: Object.keys(byAt).map(function (k) { return byAt[k]; }).sort(function (a, b) { return b.market_value - a.market_value; }),
@@ -559,25 +682,28 @@
   }
 
   function compareOp(value, op, threshold) {
-    if (value === null || value === undefined) return false;
-    var th = Number(threshold || 0);
-    if (op === "gt") return value > th;
-    if (op === "gte") return value >= th;
-    if (op === "lt") return value < th;
-    if (op === "lte") return value <= th;
-    if (op === "eq") return Math.abs(value - th) < 1e-9;
+    if (value === null || value === undefined || value === "" || !isFinite(Number(value))) return false;
+    var th = (threshold === null || threshold === undefined || threshold === "") ? 0 : Number(threshold);
+    if (!isFinite(th)) return false;
+    var v = Number(value);
+    if (op === "gt") return v > th;
+    if (op === "gte") return v >= th;
+    if (op === "lt") return v < th;
+    if (op === "lte") return v <= th;
+    if (op === "eq") return Math.abs(v - th) < 1e-9;
     return false;
   }
 
   function evaluateRules(data, pres, nowIso) {
-    var nowStr = (nowIso || nowLocalIso()).replace("T", " ").slice(0, 19);
+    var nowStr = String(nowIso || data.now || nowLocalIso()).replace("T", " ").slice(0, 19);
     var nowMs = Date.parse(nowStr.replace(" ", "T") + "Z");
-    var instMap = {};
-    (data.instruments || []).forEach(function (i) { instMap[String(i.id)] = i; });
     var mCache = {};
     (data.instruments || []).forEach(function (i) { mCache[String(i.id)] = computeInstrumentMetrics(i, pres.anchor_date); });
     var posByInst = {}, qByInst = {};
-    (pres.positions || []).forEach(function (p) { (posByInst[String(p.instrument_id)] = posByInst[String(p.instrument_id)] || []).push(p); });
+    (pres.positions || []).forEach(function (p) {
+      (posByInst[String(p.instrument_id)] = posByInst[String(p.instrument_id)] || []).push(p);
+      if (p.db_id !== undefined && p.db_id !== null) (posByInst[String(p.db_id)] = posByInst[String(p.db_id)] || []).push(p);
+    });
     (data.quotas || []).forEach(function (q) { (qByInst[String(q.instrument_id)] = qByInst[String(q.instrument_id)] || []).push(q); });
 
     var out = [];
@@ -585,34 +711,64 @@
       if (r.enabled === false) return;
       var metric = r.metric, op = r.operator || "gte", th = r.threshold;
       var targets = (data.instruments || []).filter(function (i) {
-        return r.instrument_id === null || r.instrument_id === undefined || r.instrument_id === "" || String(i.id) === String(r.instrument_id);
+        return r.instrument_id === null || r.instrument_id === undefined || r.instrument_id === "" ||
+          String(i.id) === String(r.instrument_id) ||
+          (i.provider_key && String(i.provider_key) === String(r.instrument_id)) ||
+          (i.db_id !== null && i.db_id !== undefined && String(i.db_id) === String(r.instrument_id));
       });
       if (metric === "quota_status_ok" || metric === "quota_amount_gte") {
         targets.forEach(function (inst) {
-          var qs = (qByInst[String(inst.id)] || []).filter(function (q) { return !r.channel || q.channel === r.channel; });
+          var qsRaw = [];
+          [inst.id, inst.provider_key, inst.db_id].forEach(function (k) {
+            if (k === null || k === undefined || k === "") return;
+            (qByInst[String(k)] || []).forEach(function (q) { if (qsRaw.indexOf(q) < 0) qsRaw.push(q); });
+          });
+          var qs = qsRaw.filter(function (q) { return !r.channel || q.channel === r.channel; });
           var latestByCh = {};
-          qs.slice().sort(function (a, b) { return String(a.captured_at).localeCompare(String(b.captured_at)); })
-            .forEach(function (q) { latestByCh[q.channel] = q; });
+          qs.slice().sort(function (a, b) {
+            var sa = String(a.captured_at), sb = String(b.captured_at);
+            return sa < sb ? -1 : (sa > sb ? 1 : 0);
+          }).forEach(function (q) { latestByCh[q.channel] = q; });
           Object.keys(latestByCh).forEach(function (ch) {
             var q = latestByCh[ch];
             var capMs = Date.parse(String(q.captured_at).replace(" ", "T").slice(0, 19) + "Z");
+            if (!isFinite(capMs)) return;
             var ageMin = (nowMs - capMs) / 60000;
             if (ageMin > Number(q.ttl_minutes || 60)) return;
             var hit, val;
             if (metric === "quota_status_ok") {
               var ok = q.status === "ample" || q.status === "available";
               val = ok ? 1 : 0;
-              hit = (op === "eq" && val === ((th === null || th === undefined || th >= 0.5) ? 1 : 0)) || ((op === "gte" || op === "gt") && ok);
+              hit = ok;
             } else {
-              val = Number(q.quota_amount || 0); hit = compareOp(val, op, th);
+              if (q.quota_amount === null || q.quota_amount === undefined || q.quota_amount === "") return;
+              val = Number(q.quota_amount);
+              if (!isFinite(val)) return;
+              hit = compareOp(val, op, th);
             }
             if (hit) out.push({
               rule_id: r.id, dedup_suffix: "inst:" + inst.id + ":ch:" + ch, category: "quota", severity: "warning",
-              title: "额度条件触发：" + inst.name.slice(0, 24),
-              message: inst.name + " 在渠道「" + ch + "」的额度快照显示 " + q.status + "，快照金额=" + (q.quota_amount !== null ? q.quota_amount : "未披露具体金额") + "，采集于 " + String(q.captured_at).slice(0, 19).replace("T", " ") + "（在有效期内）。",
+              title: "额度条件触发：" + String(inst.name || "").slice(0, 24),
+              message: inst.name + " 在渠道「" + ch + "」的额度快照显示 " + q.status + "，快照金额=" + (q.quota_amount !== null && q.quota_amount !== undefined ? q.quota_amount : "未披露具体金额") + "，采集于 " + String(q.captured_at).slice(0, 19).replace("T", " ") + "（在有效期内）。",
               metric_value: val,
             });
           });
+        });
+        return;
+      }
+      if (metric === "maturity_days") {
+        targets.forEach(function (inst) {
+          var md = (inst.meta || {}).maturity_date;
+          if (!md) return;
+          var daysLeft = dparse(md) - dparse(pres.anchor_date);
+          if (compareOp(daysLeft, op, th)) {
+            out.push({
+              rule_id: r.id, dedup_suffix: "inst:" + inst.id + ":maturity", category: "maturity", severity: "info",
+              title: "到期倒计时：" + String(inst.name || "").slice(0, 24),
+              message: inst.name + " 距记录到期日 " + md + " 还有 " + daysLeft + " 个自然日（以产品合同与实际开放期为准）。",
+              metric_value: daysLeft,
+            });
+          }
         });
         return;
       }
@@ -622,13 +778,14 @@
         else if (metric === "nav_stale_days") val = m.stale_days;
         else if (metric === "nav_change_pct" || metric === "drawdown_60d_pct") val = m[metric];
         else if (metric === "holding_pnl_pct") {
-          var ps = (posByInst[String(inst.id)] || []).find(function (p) { return p.float_pnl_pct !== null; });
-          val = ps ? ps.float_pnl_pct : null;
+          var ps = posByInst[String(inst.id)] || [];
+          var cp = ps.find(function (p) { return p.float_pnl_pct !== null; });
+          val = cp ? cp.float_pnl_pct : null;
         }
         if (val !== undefined && val !== null && compareOp(val, op, th)) {
           out.push({
             rule_id: r.id, dedup_suffix: "inst:" + inst.id + ":" + metric, category: metric === "nav_stale_days" ? "data_health" : "price",
-            severity: metric === "nav_stale_days" ? "info" : "warning", title: "指标规则触发：" + inst.name.slice(0, 20),
+            severity: metric === "nav_stale_days" ? "info" : "warning", title: "指标规则触发：" + String(inst.name || "").slice(0, 20),
             message: inst.name + " 的 " + metric + " 当前值=" + Math.round(val * 10000) / 10000 + "，满足 " + op + " " + th + "。数据归属日=" + (m.as_of || "无") + "（仅供客观观察，非买卖建议）。",
             metric_value: val,
           });
@@ -711,6 +868,8 @@
     simpleAnnualizedPct: simpleAnnualizedPct, compoundAnnualizedPct: compoundAnnualizedPct,
     accruedInterest: accruedInterest, maxDrawdownPct: maxDrawdownPct, monthZeroNeg: monthZeroNeg,
     addTradingDays: addTradingDays, isBalanceBased: isBalanceBased,
+    resolveConfirmedFields: resolveConfirmedFields, checkNoOversell: checkNoOversell,
+    replayBalanceTimeline: replayBalanceTimeline,
     computeInstrumentMetrics: computeInstrumentMetrics, computePortfolio: computePortfolio,
     evaluateRules: evaluateRules, parsePasteText: parsePasteText,
   };

@@ -104,6 +104,68 @@ def main():
         page.wait_for_timeout(450)
         ck("modal_escape_closes", page.locator(".modal-mask").count() == 0)
 
+        # 真实 UI 记一笔闭环：搜索选品→填金额→保存→弹窗真关闭且流水+1→删除→撤销恢复（Codex #49、#22）
+        import urllib.request
+        def api_json(path):
+            with urllib.request.urlopen(LIVE_URL + path, timeout=10) as r:
+                return json.loads(r.read().decode("utf-8"))
+        insts_now = api_json("/api/instruments")
+        if not any(i.get("fund_code") == "110022" for i in insts_now):
+            page.evaluate("fetch('api/quick-add', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({q:'110022'})}).then(r=>r.json())")
+            page.wait_for_timeout(4000)
+        before_txs = len(api_json("/api/transactions?limit=2000"))
+        page.locator(".topbar-actions button", has_text="记一笔").first.click()
+        page.wait_for_selector(".modal-card")
+        page.wait_for_timeout(300)
+        tx_modal = page.locator(".modal-card")
+        tx_modal.locator("input[placeholder*='输入基金代码、份额代码或名称']").fill("110022")
+        page.wait_for_timeout(700)
+        tx_modal.locator(".search-results-inline .search-row").first.click()
+        page.wait_for_timeout(250)
+        tx_modal.locator("input[list='channel-options']").fill("UI闭环测试平台")
+        tx_modal.locator(".form-grid input[placeholder='0.00']").first.fill("3333")
+        page.locator(".modal-foot button", has_text="保存这一笔").click()
+        page.wait_for_timeout(1100)
+        after_save_txs = len(api_json("/api/transactions?limit=2000"))
+        ck("ui_tx_save_closes_modal_and_adds_row", page.locator(".modal-mask").count() == 0 and after_save_txs == before_txs + 1, f"before={before_txs} after={after_save_txs} modal_count={page.locator('.modal-mask').count()}")
+
+        # UI 删除该流水并点撤销恢复
+        click_nav(page, "持仓账本")
+        page.wait_for_timeout(450)
+        page.locator(".seg-btn", has_text="全部流水").click()
+        page.wait_for_timeout(250)
+        target_row = page.locator("table.data-table tbody tr", has_text="UI闭环测试平台").first
+        if target_row.count() == 0:
+            # 账户名可能是自动生成的渠道账户名，直接按金额文本找刚加的流水
+            target_row = page.locator("table.data-table tbody tr", has_text="3,333").first
+        target_row.locator("button", has_text="删除").first.click()
+        page.wait_for_timeout(900)
+        after_del_txs = len(api_json("/api/transactions?limit=2000"))
+        undo_btn = page.locator(".toast-item .toast-action", has_text="撤销").last
+        undo_visible = undo_btn.is_visible()
+        if undo_visible:
+            undo_btn.click()
+            page.wait_for_timeout(1100)
+        after_undo_txs = len(api_json("/api/transactions?limit=2000"))
+        ck("ui_tx_delete_and_undo_restores", after_del_txs == before_txs and undo_visible and after_undo_txs == before_txs + 1, f"del={after_del_txs} undo={after_undo_txs} expected_after={before_txs+1}")
+        # 清掉该测试流水保持后面干净（不撤销）
+        tx_rows = api_json("/api/transactions?limit=2000")
+        for t in tx_rows:
+            if t.get("amount") == 3333:
+                page.evaluate(f"fetch('api/transactions/{t['id']}', {{method:'DELETE'}})")
+        page.wait_for_timeout(400)
+
+        # 防窥开关真正遮住核心 KPI 金额（Codex #26）
+        click_nav(page, "总览")
+        page.wait_for_timeout(400)
+        page.locator(".topbar-actions button[title*='隐藏金额']").first.click()
+        page.wait_for_timeout(400)
+        kpi_txt_hidden = page.locator(".kpi-card .kpi-value").first.inner_text()
+        page.locator(".topbar-actions button[title*='显示金额']").first.click()
+        page.wait_for_timeout(300)
+        kpi_txt_shown = page.locator(".kpi-card .kpi-value").first.inner_text()
+        ck("hide_amounts_masks_kpi", "••••" in kpi_txt_hidden and "••••" not in kpi_txt_shown, f"hidden={kpi_txt_hidden} shown={kpi_txt_shown}")
+
         # 深色主题截图 + 恢复浅色
         page.locator(".topbar-actions button[title*='主题']").click()
         page.wait_for_timeout(450)
@@ -139,8 +201,14 @@ def main():
         overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
         ck("mobile_no_horizontal_overflow", overflow <= 1, f"scrollWidth overflow={overflow}")
         ck("mobile_nav_visible", page.locator(".mobile-nav").is_visible() and not page.locator(".sidebar").is_visible())
+        # 手机窄屏当前持仓渲染为卡片而不是横滑宽表格
         page.locator(".mobile-nav .nav-item", has_text="持仓账本").click()
-        page.wait_for_timeout(450)
+        page.wait_for_timeout(400)
+        if page.locator(".seg-btn", has_text="当前持仓").count():
+            page.locator(".seg-btn", has_text="当前持仓").first.click()
+            page.wait_for_timeout(300)
+        mob_cards = page.locator(".mobile-pos-cards").count() and page.locator(".mobile-pos-cards").is_visible()
+        ck("mobile_position_cards_not_squeezed_table", bool(mob_cards) and page.locator(".mobile-pos-cards .pos-mcard, .mobile-pos-cards > div").count() >= 1, f"mobile cards visible={mob_cards}")
         page.screenshot(path=str(OUT / "mobile_ledger_light.png"), full_page=False)
         report["screenshots"].append(str(OUT / "mobile_ledger_light.png"))
 
@@ -215,9 +283,17 @@ def main():
         persisted = sp.evaluate("JSON.parse(localStorage.getItem('navpulse_local_v1')).transactions.length")
         ck("static_localstorage_persists", persisted == 3, f"持久化流水数 {persisted}（预期 3 笔）")
 
-        # 在静态页面 UI 上展示自选数据并截图
+        # 静态页面内嵌选品搜索框无需打开弹窗即可实时出结果（Codex #31）
         click_nav(sp, "产品选品")
         sp.wait_for_timeout(500)
+        hero_input = sp.locator("input[placeholder*='Ctrl+V']")
+        hero_input.fill("110022")
+        sp.wait_for_timeout(650)
+        search_box_visible = sp.locator(".search-results-inline").first.is_visible()
+        search_txt = sp.locator(".search-results-inline").first.inner_text() if search_box_visible else ""
+        ck("static_hero_search_without_modal", search_box_visible and len(search_txt) > 4, search_txt[:80])
+        hero_input.fill("")
+        sp.wait_for_timeout(350)
         sp.screenshot(path=str(OUT / "static_products_portal.png"), full_page=False)
         report["screenshots"].append(str(OUT / "static_products_portal.png"))
 

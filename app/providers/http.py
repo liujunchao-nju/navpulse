@@ -45,7 +45,7 @@ class RateLimiter:
 _limiter = RateLimiter()
 
 
-def _client() -> httpx.Client:
+def _client(allow_redirects: bool = True) -> httpx.Client:
     # 默认直连境内数据源（trust_env=False），避免本机 Clash/海外节点触发 WAF 412；
     # 用户若部署在必须走代理的环境，可显式设置 NAVPULSE_PROXY_URL。
     proxy = os.environ.get("NAVPULSE_PROXY_URL") or None
@@ -54,7 +54,7 @@ def _client() -> httpx.Client:
         proxy=proxy,
         timeout=httpx.Timeout(20.0, connect=10.0),
         headers={"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"},
-        follow_redirects=True,
+        follow_redirects=allow_redirects,
         max_redirects=5,
     )
 
@@ -90,13 +90,14 @@ def request_text(
     min_interval: float | None = None,
     retries: int = 2,
     encoding: str | None = None,
+    allow_redirects: bool = True,
 ) -> tuple[str, dict]:
     """统一限速、退避重试、留档与 WAF/HTML 异常识别。返回 (正文, 元信息)。"""
     host = urlparse(url).netloc.lower()
     interval = min_interval if min_interval is not None else DOMAIN_MIN_INTERVAL.get(host, 0.5)
     last_err: Exception | None = None
 
-    with _client() as client:
+    with _client(allow_redirects=allow_redirects) as client:
         for attempt in range(retries + 1):
             _limiter.wait(host, interval)
             t0 = time.perf_counter()
@@ -104,6 +105,8 @@ def request_text(
                 resp = client.request(method.upper(), url, params=params, data=data, json=json_body, headers=headers)
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 status = resp.status_code
+                if not allow_redirects and 300 <= status < 400:
+                    raise ProviderError(f"{host} 返回重定向 HTTP {status}，安全策略禁止跟随跳转")
                 if status in (401, 403, 412) or status >= 500 or status == 429:
                     # 412 等反爬拦截：尊重对方风控，不做绕过；只对 5xx/429 做有限退避
                     if status in (429,) or status >= 500:

@@ -100,7 +100,7 @@ class PasteParseIn(BaseModel):
 
 class CsvImportIn(BaseModel):
     csv_text: str = Field(min_length=1, max_length=2_000_000)
-    account_id: int
+    account_id: Optional[int] = None  # 空则自动创建/复用“CSV 导入账户”，首次导入零门槛
 
 
 class QuotaPullIn(BaseModel):

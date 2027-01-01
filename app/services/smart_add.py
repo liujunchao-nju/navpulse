@@ -172,7 +172,7 @@ def quick_add(db: Session, q: str, channel_org: str = "", watchlisted: bool = Tr
             sec = normalize_secid(q_clean)
             is_repo = is_repo_code(q_clean)
             at = "reverse_repo" if is_repo else ("etf" if is_exchange_etf_code(q_clean) else None)
-            r = sy.sync_quotes_batch(db, [sec], create_missing=True, asset_type=at, tenant_id=tenant_id)
+            r = sy.sync_quotes_batch(db, [sec], create_missing=True, asset_type=at, tenant_id=tenant_id, watch=watchlisted)
             qs = r.get("quotes") or []
             nm = qs[0]["name"] if qs else sec
             return {"ok": bool(r.get("ok")), "added": {"provider_key": f"tencent:{sec}", "name": nm}, "message": f"已添加场内标的「{nm}」并拉取行情"}

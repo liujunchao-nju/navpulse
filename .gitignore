@@ -13,3 +13,7 @@ dist_site/
 artifacts/
 *.log
 .DS_Store
+
+*.genie
+data/*.bak
+data/*.db.bak

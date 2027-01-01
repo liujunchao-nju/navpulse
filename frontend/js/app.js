@@ -6,7 +6,7 @@
   var Domain = window.NavDomain;
   var M = window.NavMotion || {};
 
-  var { createApp, ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, inject } = Vue;
+  var { createApp, ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, provide, inject } = Vue;
 
   function safeCall(name, ...args) {
     try { return typeof M[name] === "function" ? M[name](...args) : undefined; } catch (e) { return undefined; }
@@ -108,6 +108,7 @@
     setup(props) {
       var box = ref(null), chart = null, ro = null, raf = 0;
       var themeRef = inject("theme", ref("light"));
+      var hideAmountsRef = inject("hideAmounts", ref(false));
       function baseColors() {
         var dark = themeRef.value === "dark";
         var cs = document.documentElement.dataset.colorScheme || "cn";
@@ -146,6 +147,16 @@
         if (props.option.xAxis) opt.xAxis = Array.isArray(props.option.xAxis) ? props.option.xAxis.map(function (a) { return normAxis(a, false); }) : normAxis(props.option.xAxis, false);
         if (props.option.yAxis) opt.yAxis = Array.isArray(props.option.yAxis) ? props.option.yAxis.map(function (a) { return normAxis(a, true); }) : normAxis(props.option.yAxis, true);
         opt.legend = props.option.legend ? Object.assign({}, props.option.legend, { textStyle: Object.assign({ color: bc.text }, props.option.legend.textStyle || {}) }) : opt.legend;
+        if (hideAmountsRef.value) {
+          var bt = Array.isArray(opt.tooltip) ? (opt.tooltip[0] || {}) : (opt.tooltip || {});
+          opt.tooltip = Object.assign({}, bt, {
+            formatter: function (params) {
+              var arr = Array.isArray(params) ? params : [params];
+              var t = arr.length && arr[0] && arr[0].axisValue !== undefined ? String(arr[0].axisValue) : (arr.length && arr[0] && arr[0].name !== undefined ? String(arr[0].name) : "");
+              return (t ? t + "<br/>" : "") + "••••";
+            },
+          });
+        }
         chart.setOption(opt, true);
       }
       onMounted(function () {
@@ -159,7 +170,7 @@
         }
       });
       watch(function () { return props.option; }, function () { render(); }, { deep: true });
-      watch(themeRef, function () { nextTick(render); });
+      watch([themeRef, hideAmountsRef], function () { nextTick(render); });
       onBeforeUnmount(function () {
         if (ro) ro.disconnect();
         cancelAnimationFrame(raf);
@@ -180,7 +191,9 @@
       var theme = ref(localStorage.getItem("navpulse_theme") || "light");
       var colorScheme = ref(localStorage.getItem("navpulse_scheme") || "cn");
       var hideAmounts = ref(localStorage.getItem("navpulse_hide") === "1");
-      var menuOpen = ref(false);
+      provide("hideAmounts", hideAmounts);
+      provide("theme", theme);
+      var menuOpen = ref("");
       var needToken = ref(false), tokenInput = ref("");
 
       var navItems = [
@@ -258,6 +271,7 @@
       var repoRates = ref({ items: [], as_of: "" });
       var logs = ref([]);
       var settings = ref({ notify_channel: "inapp" });
+      var _settingsLoaded = false;
       var overviewLoading = ref(false), syncing = ref(false), lastRefreshAt = ref("");
       var periodPreset = ref("30");
       var overviewError = ref("");
@@ -288,6 +302,13 @@
           alerts.value = results[3] || [];
           signalsData.value = results[4] || signalsData.value;
           lastRefreshAt.value = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+          if (!_settingsLoaded) {
+            try {
+              var s = await Api.getSettings();
+              if (s) Object.assign(settings.value, s);
+              _settingsLoaded = true;
+            } catch (e) {}
+          }
           if (Api.mode === "live") {
             try { repoRates.value = await Api.repoRates(false); } catch (e) {}
           } else if (Api.snapshot && Api.snapshot.repo_rates) {
@@ -306,7 +327,7 @@
 
       /* ---------- 收益日历（独立月份数据切片，不影响上方 KPI 区间） ---------- */
       var calMonth = ref(todayIso().slice(0, 7));
-      var calMap = ref({}), calLoading = ref(false), calSelectedDay = ref("");
+      var calMap = ref({}), calPositions = ref([]), calLoading = ref(false), calSelectedDay = ref("");
       async function loadCalendar(keepSelection) {
         calLoading.value = true;
         try {
@@ -318,7 +339,8 @@
           var mp = {};
           (data.series || []).forEach(function (s) { mp[s.date] = s.gain; });
           calMap.value = mp;
-          if (!keepSelection || !calMap.value[calSelectedDay.value]) calSelectedDay.value = "";
+          calPositions.value = data.positions || [];
+          if (!keepSelection || !Object.prototype.hasOwnProperty.call(calMap.value, calSelectedDay.value)) calSelectedDay.value = "";
         } catch (e) { /* 静默保留旧月份 */ } finally { calLoading.value = false; }
       }
       function shiftMonth(step) {
@@ -350,12 +372,10 @@
       });
       var selectedDayItems = computed(function () {
         if (!calSelectedDay.value) return [];
-        return (ov.value.positions || []).filter(function (p) {
-          return (p.series || []).some(function (s) { return s.date === calSelectedDay.value; });
-        }).map(function (p) {
+        return calPositions.value.map(function (p) {
           var s = (p.series || []).find(function (x) { return x.date === calSelectedDay.value; });
-          return { name: p.name, account_name: p.account_name, gain: s ? s.gain : 0 };
-        });
+          return s ? { name: p.name, account_name: p.account_name, gain: s.gain } : null;
+        }).filter(Boolean);
       });
 
       /* ---------- 图表配置（统一曲线与主题色） ---------- */
@@ -424,8 +444,8 @@
             var fOk = s.funds ? s.funds.succeeded : 0, bOk = s["bank_wealth"] ? s["bank_wealth"].succeeded : 0;
             pushToast("ok", "自选同步完成：基金成功 " + fOk + " 只、银行理财成功 " + bOk + " 只" + (r.alerts && r.alerts.created ? "，新触发 " + r.alerts.created + " 条提醒" : ""));
           } else {
-            await Api.getOverview();
-            pushToast("info", "已重新读取公开快照（快照更新时间为 " + ((Api.snapshot || {}).generated_at || "--") + "）");
+            var sr = await Api.syncWatchlist();
+            pushToast("info", (sr && sr.message) || ("已重新读取公开快照（快照更新时间为 " + ((Api.snapshot || {}).generated_at || "--") + "）"));
           }
           await loadAll(true);
         } catch (e) { pushToast("error", "同步未完成：" + e.message); } finally { syncing.value = false; }
@@ -439,9 +459,9 @@
 
       /* ---------- 视图与键盘 ---------- */
       function go(v) {
+        menuOpen.value = "";
         if (view.value === v) return;
         view.value = v;
-        menuOpen.value = false;
         try { history.replaceState(null, "", "#/" + v); } catch (e) {}
       }
       function syncHash() {
@@ -450,7 +470,7 @@
       }
       function onKeydown(e) {
         if (e.key === "Escape") {
-          if (menuOpen.value) { menuOpen.value = false; return; }
+          if (menuOpen.value) { menuOpen.value = ""; return; }
           if (modal.type) { if (!modal.busy) closeModal(); return; }
           if (drawer.type) closeDrawer();
         }
@@ -476,7 +496,7 @@
         var q = item.fund_code || item.share_code || item.code_label || item.title;
         addingKey.value = q;
         try {
-          var r = await Api.quickAdd(q, "");
+          var r = await Api.quickAdd(q, "", item.provider_key || undefined);
           if (r.ok) {
             pushToast("ok", r.message || "已添加并同步", { actionLabel: "记一笔", onAction: function () { return openTxModalByKey(r.added && r.added.provider_key); } });
             await loadAll(true);
@@ -485,6 +505,11 @@
           pushToast("error", r.reason || "自动匹配未成功", { life: 6000 });
           return false;
         } catch (e) { pushToast("error", "添加失败：" + e.message); return false; } finally { addingKey.value = ""; }
+      }
+      async function quickAddFromTopBar(it) {
+        var ok = await quickAddFromItem(it);
+        if (ok) { quickQuery.value = ""; quickOpen.value = false; }
+        return ok;
       }
       function submitQuickBar() {
         var q = quickQuery.value.trim();
@@ -495,16 +520,17 @@
       /* ---------- 弹窗与抽屉统一状态 ---------- */
       var modal = reactive({ type: null, busy: false, error: "" });
       var drawer = reactive({ type: null, busy: false, data: null, title: "" });
-      function closeModal() { if (!modal.busy) { modal.type = null; modal.error = ""; menuOpen.value = false; } }
+      function closeModal(force) {
+        if (force === true || !modal.busy) { modal.type = null; modal.error = ""; menuOpen.value = ""; }
+      }
       function closeDrawer() { drawer.type = null; drawer.data = null; }
 
       /* ---------- 统一产品搜索与添加弹窗（也支持一键开始额度监控） ---------- */
-      var addState = reactive({ q: "", items: [], searching: false, hint: "", filter: "all", forQuota: false, manualOpen: false, manualName: "", manualCode: "", manualKind: "bank_wealth_nav", manualChannel: "" });
+      var addState = reactive({ q: "", items: [], searching: false, hint: "", filter: "all", forQuota: false, manualOpen: false, manualName: "", manualCode: "", manualKind: "bank_wealth_nav", manualChannel: "", manualError: "" });
       var _addTimer = null;
       watch(function () { return addState.q; }, function (q) {
-        if (modal.type !== "addProduct") return;
         clearTimeout(_addTimer);
-        if (!q || !q.trim()) { addState.items = []; return; }
+        if (!q || !q.trim()) { addState.items = []; addState.hint = ""; return; }
         _addTimer = setTimeout(async function () {
           addState.searching = true;
           try {
@@ -525,26 +551,20 @@
         addState.q = prefill || "";
         addState.items = []; addState.hint = ""; addState.filter = "all";
         addState.forQuota = !!forQuota; addState.manualOpen = false;
-        addState.manualName = ""; addState.manualCode = ""; addState.manualKind = "bank_wealth_nav"; addState.manualChannel = "";
-        modal.type = "addProduct"; modal.error = "";
+        addState.manualName = ""; addState.manualCode = ""; addState.manualKind = "bank_wealth_nav"; addState.manualChannel = ""; addState.manualError = "";
+        modal.type = "addProduct"; modal.error = ""; modal.busy = false;
       }
 
       async function addCandidate(item) {
-        var q = item.fund_code || item.share_code || item.secid || item.title;
+        var q = item.fund_code || item.share_code || item.secid || item.code_label || item.title;
         item._adding = true;
         try {
-          var r = await Api.quickAdd(q, addState.manualChannel || "");
+          var r = await Api.quickAdd(q, addState.manualChannel || "", item.provider_key || undefined);
           if (!r.ok) { pushToast("error", r.reason || "暂时未能自动同步该产品"); return false; }
           item.added_ok = true;
-          if (addState.forQuota && r.added && r.added.db_id) {
-            await Api.updateInstrument(r.added.db_id, { monitor_quota: true });
-          } else if (addState.forQuota && r.added && r.added.instrument_id) {
-            await Api.updateInstrument(r.added.instrument_id, { monitor_quota: true });
-          }
-          if (addState.forQuota && r.added && r.added.provider_key) {
-            // 静态/通用兜底：在 instruments 列表里找到对应 ref 标记
-            var found = instruments.value.find(function (i) { return i.provider_key === r.added.provider_key; });
-            if (found) await Api.updateInstrument(Api.refOf(found), { monitor_quota: true });
+          if (addState.forQuota && r.added) {
+            var ref = Api.mode === "live" ? (r.added.db_id || r.added.id || r.added.instrument_id || r.added.provider_key) : (r.added.provider_key || Api.refOf(r.added));
+            if (ref !== undefined && ref !== null && ref !== "") await Api.updateInstrument(ref, { monitor_quota: true });
           }
           pushToast("ok", r.message || "已添加", { actionLabel: "记一笔", onAction: function () { return openTxModalByKey(r.added && r.added.provider_key); } });
           await loadAll(true);
@@ -553,8 +573,8 @@
       }
 
       async function manualAddProduct() {
-        if (!addState.manualName.trim()) { modal.error = "请填写产品名称（按银行 App 里的名称抄即可）"; return; }
-        modal.busy = true; modal.error = "";
+        if (!addState.manualName.trim()) { modal.error = "请填写产品名称（按银行 App 里的名称抄即可）"; addState.manualError = modal.error; return; }
+        modal.busy = true; modal.error = ""; addState.manualError = "";
         try {
           var mapKind = {
             bank_wealth_nav: { asset_type: "bank_wealth", unit_kind: "nav", provider: "manual" },
@@ -563,36 +583,19 @@
             fund: { asset_type: "fund", unit_kind: "nav", provider: "manual" },
           };
           var m = mapKind[addState.manualKind] || mapKind.bank_wealth_nav;
-          var p = Object.assign({ name: addState.manualName.trim(), channel_org: addState.manualChannel.trim(), watchlisted: true, unit_kind: m.unit_kind, asset_type: m.asset_type, provider: m.provider, share_code: addState.manualCode.trim() }, {});
+          var p = { name: addState.manualName.trim(), channel_org: addState.manualChannel.trim(), watchlisted: true, unit_kind: m.unit_kind, asset_type: m.asset_type, provider: m.provider, share_code: addState.manualCode.trim() };
           if (m.asset_type === "fund" && /^\d{6}$/.test(addState.manualCode.trim())) p.fund_code = addState.manualCode.trim();
-          var created = await Api.addInstrument(p);
-          if (Api.mode !== "live") {
-            var pk = (created && created.provider_key) || (addState.manualCode ? "manual:" + addState.manualCode : "manual:" + Date.now());
-            if (!created || !created.provider_key) {
-              await Api.quickAdd(addState.manualName.trim());
-              pk = "manual:" + addState.manualCode;
-            }
-            if (addState.manualCode) {
-              // 静态模式按 manual:{code} 建档并加入自选
-              var ex = Api.state.instruments_extra.find(function (i) { return i.share_code === addState.manualCode.trim() && i.name === addState.manualName.trim(); });
-              if (!ex) {
-                ex = { provider_key: "manual:" + addState.manualCode.trim(), id: "manual:" + addState.manualCode.trim(), name: addState.manualName.trim(), share_code: addState.manualCode.trim(), fund_code: "", asset_type: m.asset_type, unit_kind: m.unit_kind, provider: "manual", channel_org: addState.manualChannel.trim(), confirm_t: 1, watchlisted: true, meta: {}, price_map: {}, income_map: {}, metrics: {} };
-                Api.state.instruments_extra.push(ex);
-              }
-              if (Api.state.watchlist.indexOf(ex.provider_key) < 0) Api.state.watchlist.push(ex.provider_key);
-              Api._saveLocal();
-            }
-          }
+          await Api.addInstrument(p);
           pushToast("ok", "已创建「" + addState.manualName.trim() + "」，可继续记一笔或补录历史净值");
-          closeModal();
+          modal.busy = false; closeModal(true);
           await loadAll(true);
-        } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        } catch (e) { modal.error = e.message; addState.manualError = e.message; modal.busy = false; }
       }
 
       /* ---------- 记一笔弹窗（自动识别类型、互算、自动确认规则） ---------- */
       var txForm = reactive({
         instrument: null, instQuery: "", instResults: [], instSearching: false,
-        side: "BUY", channel_org: "", order_date: todayIso(), amount: "", shares: "", nav: "", fee: "", feeTouched: false,
+        side: "BUY", channel_org: "", account_id: null, order_date: todayIso(), amount: "", shares: "", nav: "", fee: "", feeTouched: false,
         confirmedMode: "pending", is_transfer: false, after_cutoff_override: null, note: "",
       });
       var _txInstTimer = null;
@@ -611,8 +614,20 @@
 
       var selectedPositionForTx = computed(function () {
         if (!txForm.instrument) return null;
-        var ref = Api.refOf(txForm.instrument);
-        return (ov.value.positions || []).find(function (p) { return p.instrument_id === ref || p.db_id === ref || p.instrument_id === txForm.instrument.provider_key; }) || null;
+        var t = txForm.instrument;
+        var refs = [t.provider_key, t.id, t.db_id, t.instrument_id, Api.refOf(t)].filter(function (x) { return x !== undefined && x !== null && x !== ""; }).map(String);
+        var cands = (ov.value.positions || []).filter(function (p) {
+          return refs.indexOf(String(p.instrument_id)) >= 0 || (p.instrument_key !== undefined && refs.indexOf(String(p.instrument_key)) >= 0);
+        });
+        if (!cands.length) return null;
+        if (txForm.account_id !== null && txForm.account_id !== undefined && txForm.account_id !== "") {
+          return cands.find(function (p) { return Number(p.account_id) === Number(txForm.account_id); }) || null;
+        }
+        if (txForm.channel_org) {
+          var byCh = cands.find(function (p) { return (p.channel_org || "") === txForm.channel_org; });
+          if (byCh) return byCh;
+        }
+        return cands[0];
       });
       var txIsBalance = computed(function () { return txForm.instrument ? Domain.isBalanceBased(txForm.instrument) : false; });
       var txExpectedDate = computed(function () {
@@ -633,17 +648,22 @@
       }
 
       function openTxModalFor(instOrPos, side) {
-        var inst = null;
-        if (instOrPos && instOrPos.provider_key !== undefined && instOrPos.asset_type !== undefined) {
+        var inst = null, accId = null;
+        var isPos = instOrPos && instOrPos.instrument_id !== undefined && instOrPos.account_id !== undefined && instOrPos.market_value !== undefined;
+        if (isPos) {
+          accId = instOrPos.account_id !== null && instOrPos.account_id !== undefined ? Number(instOrPos.account_id) : null;
+          inst = instruments.value.find(function (i) {
+            return i.provider_key === instOrPos.instrument_id || String(i.provider_key) === String(instOrPos.instrument_id) || i.id === instOrPos.db_id || (instOrPos.db_id && i.id === instOrPos.instrument_id);
+          }) || {
+            id: instOrPos.db_id || instOrPos.instrument_id, provider_key: instOrPos.instrument_id, name: instOrPos.name, unit_kind: instOrPos.unit_kind || "nav",
+            asset_type: instOrPos.asset_type, confirm_t: 1, channel_org: instOrPos.channel_org, share_code: instOrPos.share_code, fund_code: instOrPos.fund_code,
+          };
+        } else if (instOrPos && instOrPos.provider_key !== undefined && instOrPos.asset_type !== undefined) {
           inst = instOrPos;
         } else if (instOrPos && instOrPos.instrument_id !== undefined) {
-          // 来自 position：优先找 instruments 原对象
-          inst = instruments.value.find(function (i) { return i.id === instOrPos.db_id || i.provider_key === instOrPos.instrument_id; }) || {
-            id: instOrPos.db_id, provider_key: instOrPos.instrument_id, name: instOrPos.name, unit_kind: instOrPos.unit_kind || "nav",
-            confirm_t: 1, channel_org: instOrPos.channel_org, share_code: instOrPos.share_code, fund_code: instOrPos.fund_code,
-          };
+          inst = instruments.value.find(function (i) { return i.id === instOrPos.db_id || i.provider_key === instOrPos.instrument_id; }) || null;
         }
-        var ch = (inst && inst.channel_org) || (instOrPos && instOrPos.channel_org) || (instOrPos && instOrPos.metrics && "") || "";
+        var ch = (isPos && instOrPos.channel_org) || (inst && inst.channel_org) || (instOrPos && instOrPos.channel_org) || "";
         txForm.instrument = inst;
         txForm.instQuery = inst ? inst.name : "";
         txForm.instResults = [];
@@ -651,6 +671,7 @@
         txForm.confirmedMode = (side === "SELL" || side === "DIVIDEND") ? "confirmed" : "pending";
         if (Domain.isBalanceBased(inst || {})) txForm.confirmedMode = "confirmed";
         txForm.channel_org = ch;
+        txForm.account_id = accId;
         txForm.order_date = todayIso();
         txForm.amount = ""; txForm.shares = ""; txForm.nav = "";
         txForm.fee = defaultFeeFor(inst, ch); txForm.feeTouched = false;
@@ -672,7 +693,7 @@
         if (candidate.candidate_type === "bank_wealth" && !candidate.in_db) {
           // 未入库的中银候选需先 quickAdd 建档再同步，自动替用户做完
           txForm.instSearching = true;
-          Api.quickAdd(candidate.share_code).then(async function (r) {
+          Api.quickAdd(candidate.share_code, txForm.channel_org, candidate.provider_key || undefined).then(async function (r) {
             txForm.instSearching = false;
             if (r.ok) {
               instruments.value = await Api.listInstruments();
@@ -711,7 +732,7 @@
         if (!nav || nav <= 0 || isNaN(nav)) return;
         if (target === "shares") {
           var s = parseFloat(txForm.shares);
-          if (s > 0) txForm.amount = String(Math.round((txForm.side === "BUY" ? s * nav + fee : s * nav - fee)) * 100 / 100);
+          if (s > 0) txForm.amount = String(Math.round((txForm.side === "BUY" ? s * nav + fee : s * nav - fee) * 100) / 100);
         } else if (target === "amount" || target === "nav") {
           var a = parseFloat(txForm.amount);
           if (a > 0 && txForm.side === "BUY" && !isNaN(a)) {
@@ -768,13 +789,14 @@
             payload.confirm_date = payload.order_date;
             payload.nav = txForm.nav !== "" ? Number(txForm.nav) : null;
           }
+          if (txForm.account_id !== null && txForm.account_id !== undefined && txForm.account_id !== "") payload.account_id = Number(txForm.account_id);
           var r = await Api.addTx(payload);
           try { localStorage.setItem("navpulse_last_fee", JSON.stringify({ key: inst.fund_code || txForm.channel_org, fee: payload.fee })); } catch (e) {}
           var msg = (r.mode === "balance_snapshot") ? "已记入余额账本" : (r.transaction && r.transaction.status === "confirmed" ? "已确认入账" : "已记入在途，预计 " + (r.transaction ? r.transaction.expected_confirm_date : txExpectedDate.value) + " 确认（净值公布后自动处理）");
           pushToast("ok", msg);
-          closeModal();
+          modal.busy = false; closeModal(true);
           await loadAll(true);
-        } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        } catch (e) { modal.error = e.message; modal.busy = false; }
       }
 
       /* ---------- 在途确认弹窗 ---------- */
@@ -790,25 +812,22 @@
         try {
           await Api.confirmTx(confirmForm.tx.id, { confirm_date: confirmForm.confirm_date, nav: parseFloat(confirmForm.nav) || null, shares: parseFloat(confirmForm.shares) || null, amount: parseFloat(confirmForm.amount) || null, fee: parseFloat(confirmForm.fee) || 0 });
           pushToast("ok", "已按确认结果入账");
-          closeModal();
+          modal.busy = false; closeModal(true);
           await loadAll(true);
-        } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        } catch (e) { modal.error = e.message; modal.busy = false; }
       }
 
       /* ---------- 流水删除 / 取消（带撤销，不打断） ---------- */
       async function removeTxWithUndo(tx) {
         var backupCopy = JSON.parse(JSON.stringify(tx));
-        var localBefore = Api.mode !== "live" ? Api.captureLocalSlice() : null;
+        if (!backupCopy.status) backupCopy.status = "confirmed";
         try {
           await Api.deleteTx(tx.id);
           await loadAll(true);
           pushToast("info", "已删除一笔流水", {
             actionLabel: "撤销",
             onAction: async function () {
-              if (localBefore) Api.restoreLocalSlice(localBefore);
-              else {
-                var restored = await Api.restoreDeletedTx(backupCopy);
-              }
+              await Api.restoreDeletedTx(backupCopy);
               await loadAll(true);
               pushToast("ok", "已恢复原流水");
             },
@@ -831,7 +850,7 @@
       var positionsFiltered = computed(function () {
         var list = ov.value.positions || [];
         if (ledgerTab.value === "closed") list = list.filter(function (p) { return p.shares <= 1e-6 && Math.abs(p.realized_pnl) + Math.abs(p.dividend_income) > 0.001; });
-        else list = list.filter(function (p) { return p.shares > 1e-6 || p.market_value > 0 || p.in_transit > 0; });
+        else list = list.filter(function (p) { return p.shares > 1e-6 || p.market_value > 0; });
         if (ledgerAssetFilter.value !== "all") list = list.filter(function (p) { return p.asset_type === ledgerAssetFilter.value; });
         if (ledgerQuery.value.trim()) {
           var q = ledgerQuery.value.trim().toLowerCase();
@@ -969,13 +988,14 @@
         } catch (e) { pushToast("error", "打卡失败：" + e.message); }
       }
 
-      var quotaTextForm = reactive({ card: null, text: "", preview: null, channel: "", status: "available", quota_amount: "", ttl_minutes: 240 });
+      var quotaTextForm = reactive({ card: null, text: "", preview: null, channel: "", instRef: "", status: "available", quota_amount: "", ttl_minutes: 240 });
       function openQuotaTextModal(card) {
         quotaTextForm.card = card || null;
         quotaTextForm.text = ""; quotaTextForm.preview = null;
         quotaTextForm.channel = card ? card.channel : "";
+        quotaTextForm.instRef = "";
         quotaTextForm.status = "available"; quotaTextForm.quota_amount = ""; quotaTextForm.ttl_minutes = card ? 240 : 240;
-        modal.type = "quotaText"; modal.error = "";
+        modal.type = "quotaText"; modal.error = ""; modal.busy = false;
       }
       async function parseQuotaTextNow() {
         if (!quotaTextForm.text.trim()) return;
@@ -991,20 +1011,19 @@
       }
       async function saveQuotaFromModal() {
         if (!quotaTextForm.channel.trim()) { modal.error = "请填写对应代销渠道（如 微众银行 / 招商银行）"; return; }
+        var instId = quotaTextForm.card ? quotaTextForm.card.dbInstId : quotaTextForm.instRef;
+        if (instId === undefined || instId === null || instId === "") { modal.error = "请选择关联产品"; return; }
         modal.busy = true; modal.error = "";
         try {
-          var instId;
-          if (quotaTextForm.card) instId = quotaTextForm.card.dbInstId;
-          else instId = quotaTextForm.instRef;
-          var q = await Api.addQuota({
+          await Api.addQuota({
             instrument_id: instId, channel: quotaTextForm.channel.trim(), status: quotaTextForm.status,
             quota_amount: quotaTextForm.quota_amount !== "" ? Number(quotaTextForm.quota_amount) : null,
             raw_text: quotaTextForm.text.slice(0, 300), ttl_minutes: Number(quotaTextForm.ttl_minutes) || 240, source: "manual",
           });
           pushToast("ok", "额度快照已保存");
-          closeModal();
+          modal.busy = false; closeModal(true);
           await loadAll(true);
-        } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        } catch (e) { modal.error = e.message; modal.busy = false; }
       }
 
       async function toggleQuotaRule(card) {
@@ -1044,6 +1063,8 @@
         drawdown_60d_pct: { operator: "lte", threshold: -1.5, text: "区间回撤超过观察线（数值为负）" },
         nav_stale_days: { operator: "gte", threshold: 5, text: "净值披露长时间未更新" },
         holding_pnl_pct: { operator: "lt", threshold: -5, text: "持仓浮盈率低于自定义阈值" },
+        quota_status_ok: { operator: "eq", threshold: 1, text: "渠道额度在有效期内可买" },
+        quota_amount_gte: { operator: "gte", threshold: 10000, text: "渠道剩余额度达到金额门槛" },
       };
       var ruleForm = reactive({ name: "", scopeInst: "specific", instrument_id: null, metric: "wanshou", operator: "lt", threshold: 0.25, channel: "", cadence: "normal", note: "" });
       var isQuotaMetric = computed(function () { return ruleForm.metric.indexOf("quota") === 0; });
@@ -1054,10 +1075,10 @@
         ruleForm.instrument_id = prefillInstRef || null;
         ruleForm.metric = m; ruleForm.operator = pr.operator; ruleForm.threshold = pr.threshold;
         ruleForm.channel = presetChannel || ""; ruleForm.cadence = "normal"; ruleForm.note = "";
-        modal.type = "rule"; modal.error = "";
+        modal.type = "rule"; modal.error = ""; modal.busy = false;
       }
       function onRuleMetricChange() {
-        var pr = RULE_PRESETS[ruleForm.metric] || (isQuotaMetric.value ? { operator: "gte", threshold: 0 } : { operator: "gte", threshold: 0 });
+        var pr = RULE_PRESETS[ruleForm.metric] || { operator: "gte", threshold: 0 };
         ruleForm.operator = pr.operator;
         ruleForm.threshold = pr.threshold;
       }
@@ -1078,13 +1099,15 @@
             name: ruleForm.name.trim() || autoName,
             scope: isQuotaMetric.value ? "quota" : "instrument",
             instrument_id: instIdForApi, channel: isQuotaMetric.value ? ruleForm.channel.trim() : "",
-            metric: ruleForm.metric, operator: ruleForm.operator, threshold: Number(ruleForm.threshold || 0),
+            metric: ruleForm.metric,
+            operator: ruleForm.metric === "quota_status_ok" ? "eq" : ruleForm.operator,
+            threshold: ruleForm.metric === "quota_status_ok" ? 1 : Number(ruleForm.threshold || 0),
             cooldown_minutes: cadenceMinutes(ruleForm.cadence), note: ruleForm.note.trim(),
           });
           pushToast("ok", "提醒规则已保存，系统将在每次数据更新后自动检查");
-          closeModal();
+          modal.busy = false; closeModal(true);
           await loadAll(true);
-        } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        } catch (e) { modal.error = e.message; modal.busy = false; }
       }
       async function toggleRuleEnabled(r) {
         r.enabled = !r.enabled;
@@ -1128,17 +1151,14 @@
       async function seedDemoWithUndo() {
         demoBusy.value = true;
         try {
-          var backup = await Api.exportBackup();
-          var localSnap = Api.mode !== "live" ? Api.captureLocalSlice() : null;
           var r = await Api.seedDemo();
           await loadAll(true);
           pushToast("ok", r.message || "演示账本已载入（带明确演示标记）", {
             actionLabel: "撤销演示",
             onAction: async function () {
-              if (localSnap) Api.restoreLocalSlice(localSnap);
-              else { await Api.importBackup(backup); await Api.clearDemo(); }
+              await Api.clearDemo();
               await loadAll(true);
-              pushToast("ok", "已恢复到载入演示前的状态");
+              pushToast("ok", "已清除演示数据，恢复你的真实账本");
             },
           });
         } catch (e) { pushToast("error", "载入演示失败：" + e.message); } finally { demoBusy.value = false; }
@@ -1160,7 +1180,10 @@
       async function runDanger() {
         if (!dangerForm.action || modal.busy) return;
         modal.busy = true; modal.error = "";
-        try { await dangerForm.action(); closeModal(); } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        try {
+          await dangerForm.action();
+          modal.busy = false; closeModal(true);
+        } catch (e) { modal.error = e.message; modal.busy = false; }
       }
       function deleteInstrumentFlow(inst) {
         var ref = Api.refOf(inst);
@@ -1194,7 +1217,7 @@
         var w7 = null, wErr = "";
         if (ws.length === 7) { try { w7 = Domain.wanshouTo7dPct(ws); } catch (ex) { wErr = ex.message; } } else wErr = "当前输入了 " + ws.length + " 个数字，请填入恰好 7 天的万份收益";
         var targetW = 0, t7 = parseFloat(calc.target7d);
-        if (isFinite(t7) && t7 > -100) targetW = (Math.pow(1 + t7 / 100, 7 / 365) - 1) * 10000;
+        if (isFinite(t7) && t7 > -100) targetW = (Math.pow(1 + t7 / 100, 1 / 365) - 1) * 10000;
         var interest = Domain.accruedInterest(Number(calc.principal) || 0, Number(calc.ratePct) || 0, Math.max(0, Number(calc.days) || 0), Number(calc.basis) || 360, !!calc.compound);
         var cur = Number(calc.repoPrincipal) || 0, rollInterest = 0;
         for (var i = 0; i < Math.min(3650, Math.max(1, Number(calc.repoRolls) || 1)); i++) {
@@ -1211,7 +1234,7 @@
 
       /* ---------- 数据同步、CSV、备份导入导出 ---------- */
       var syncInputFunds = ref("110022,000198"), syncInputBoc = ref("LXTT54A,WFGPJAY7DCYQA"), syncDetail = ref("");
-      var csvState = reactive({ text: "", preview: "", result: null, fileName: "" });
+      var csvState = reactive({ text: "", preview: "", result: null, fileName: "", accountId: "" });
       var importBackupState = reactive({ payload: null, fileName: "", summary: "" });
       var manualNavForm = reactive({ instRef: "", date: todayIso(), value: "", yield7d: "" });
       var selectedManualNavInst = computed(function () {
@@ -1259,7 +1282,7 @@
       }
       function onCsvPaste() {
         if (!csvState.text.trim()) {
-          fetch("api/import/csv-template").then(function (r) { if (!r.ok) throw new Error("模板获取失败"); return r.text(); }).then(function (t) {
+          fetch("api/import/csv-template", { headers: Api._headers() }).then(function (r) { if (!r.ok) throw new Error("模板获取失败"); return r.text(); }).then(function (t) {
             csvState.text = t; csvState.preview = t.split("\n").slice(0, 3).join("\n");
           }).catch(function () {
             var t = "代码,产品名称,资产类型,方向,申请日,确认日,金额,份额,净值,手续费,备注\n000198,天弘余额宝货币,money_fund,买入," + todayIso() + "," + todayIso() + ",10000,,,0,示例\n";
@@ -1267,12 +1290,28 @@
           });
         }
       }
+      async function downloadTxCsv() {
+        try {
+          var res = await fetch("api/export/transactions.csv", { headers: Api.token ? { Authorization: "Bearer " + Api.token } : {} });
+          if (!res.ok) {
+            if (res.status === 401) { needToken.value = true; throw new Error("需要访问口令，请先输入口令验证"); }
+            throw new Error("HTTP " + res.status);
+          }
+          var blob = await res.blob();
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement("a");
+          a.href = url; a.download = "transactions.csv";
+          document.body.appendChild(a); a.click();
+          setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 200);
+          pushToast("ok", "流水 CSV 已导出");
+        } catch (e) { pushToast("error", "导出流水失败：" + e.message); }
+      }
       async function runCsvImport() {
         if (!csvState.text.trim()) { csvState.result = { errors: [{ row: 0, reason: "请先选择 CSV 文件或粘贴 CSV 文本" }] }; return; }
         modal.busy = true;
         try {
-          var firstAcc = (ov.value.accounts && ov.value.accounts[0]) || null;
-          var r = await Api.importCsv(csvState.text, firstAcc ? firstAcc.id : null);
+          var accId = csvState.accountId !== "" && csvState.accountId !== null && csvState.accountId !== undefined ? Number(csvState.accountId) : null;
+          var r = await Api.importCsv(csvState.text, accId);
           csvState.result = r;
           await loadAll(true);
           if (r.imported > 0 || !r.errors.length) pushToast("ok", "CSV 处理完成：导入 " + r.imported + " 笔，重复跳过 " + (r.skipped_duplicates || 0) + " 笔，失败 " + (r.errors || []).length + " 行");
@@ -1328,9 +1367,9 @@
             await Api.manualNavUpsert(manualNavForm.instRef, manualNavForm.date, selectedManualNavInst.value && selectedManualNavInst.value.unit_kind === "income" ? null : Number(manualNavForm.value), selectedManualNavInst.value && selectedManualNavInst.value.unit_kind === "income" ? Number(manualNavForm.value) : null, manualNavForm.yield7d || null);
           }
           pushToast("ok", "已补录并自动尝试确认对应在途流水");
-          closeModal();
+          modal.busy = false; closeModal(true);
           await loadAll(true);
-        } catch (e) { modal.error = e.message; } finally { modal.busy = false; }
+        } catch (e) { modal.error = e.message; modal.busy = false; }
       }
 
       /* ---------- 消息推送设置 ---------- */
@@ -1350,10 +1389,7 @@
           await saveNotifySettings();
           var r = await Api.testNotify();
           pushToast(r.ok ? "ok" : "error", r.message || (r.ok ? "测试消息已发送" : "发送未成功，请检查地址"), { life: 6000 });
-          if (Api.mode !== "live") {
-            Api.state.alert_events.unshift({ id: Api.state.next_id++, title: "推送测试（站内演示）", message: "推送测试消息已写入浏览器消息中心。当前通道：" + (settings.value.notify_channel || "inapp"), severity: "info", category: "system", triggered_at: Domain.nowLocalIso(), ack: false });
-            Api._saveLocal();
-          }
+          await loadAll(true);
         } catch (e) { pushToast("error", "测试失败：" + e.message); } finally { settingsBusy.value = false; }
       }
 
@@ -1462,12 +1498,12 @@
           var inst = null;
           if (item.db_id) inst = instruments.value.find(function (i) { return i.id === item.db_id; });
           if (!inst && (item.fund_code || item.candidate_type === "fund")) {
-            var r1 = await Api.quickAdd(item.fund_code || item.code_label || item.title);
+            var r1 = await Api.quickAdd(item.fund_code || item.code_label || item.title, txForm.channel_org, item.provider_key || undefined);
             instruments.value = await Api.listInstruments();
-            inst = instruments.value.find(function (i) { return i.fund_code === item.fund_code || i.name === (r1.added && r1.added.name); });
+            inst = (r1.added && instruments.value.find(function (i) { return i.provider_key === r1.added.provider_key; })) || instruments.value.find(function (i) { return i.fund_code === item.fund_code || i.name === (r1.added && r1.added.name); });
           }
           if (!inst && (item.share_code || item.candidate_type === "bank_wealth")) {
-            var r2 = await Api.quickAdd(item.share_code || item.code_label, txForm.channel_org);
+            var r2 = await Api.quickAdd(item.share_code || item.code_label, txForm.channel_org, item.provider_key || undefined);
             instruments.value = await Api.listInstruments();
             inst = instruments.value.find(function (i) { return i.provider_key === (r2.added && r2.added.provider_key); }) ||
               instruments.value.find(function (i) { return i.share_code === item.share_code; });
@@ -1540,10 +1576,10 @@
         toggleTheme, toggleColorScheme, toggleHideAmounts, go, toasts, dismissToast, runToastAction,
         ov, instruments, rules, alerts, signalsData, repoRates, logs, settings, overviewLoading, syncing, lastRefreshAt, overviewError,
         periodPreset, setPeriod, trendChartOption, allocChartOption,
-        calMonth, calMap, calLoading, calSelectedDay, calendarCells, selectedDayItems, shiftMonth,
+        calMonth, calMap, calPositions, calLoading, calSelectedDay, calendarCells, selectedDayItems, shiftMonth,
         guideDismissed, guideSteps, allGuideDone, dismissGuide, doSyncAll,
         needToken, tokenInput, saveToken, menuOpen,
-        quickQuery, quickResults, quickSearching, quickOpen, addingKey, quickAddFromItem, submitQuickBar,
+        quickQuery, quickResults, quickSearching, quickOpen, addingKey, quickAddFromItem, quickAddFromTopBar, submitQuickBar,
         modal, drawer, closeModal, closeDrawer,
         addState, filteredAddItems, openAddModal, addCandidate, manualAddProduct,
         txForm, selectedPositionForTx, txIsBalance, txExpectedDate, txAfterCutoffAuto, txSubmitHint,
@@ -1560,7 +1596,7 @@
         demoBusy, seedDemoWithUndo, clearDemoConfirm, dangerForm, runDanger, deleteInstrumentFlow, selectableInstruments,
         calcTab, calc, calcResults, ASSET_LABELS, METRIC_LABELS, OP_LABELS,
         syncInputFunds, syncInputBoc, syncDetail, runManualSyncFunds, runManualSyncBoc, syncBocCatalogNow,
-        csvState, onCsvFile, onCsvPaste, runCsvImport, downloadBackupJson, importBackupState, onBackupFile, runImportBackup,
+        csvState, onCsvFile, onCsvPaste, runCsvImport, downloadTxCsv, downloadBackupJson, importBackupState, onBackupFile, runImportBackup,
         manualNavForm, selectedManualNavInst, openManualNavModal, submitManualNav,
         settingsBusy, saveNotifySettings, testNotifyPush, openHelpSection, toggleHelp, motionFpsReport, motionTesting, runMotionBench,
         money, moneySigned, fmtNum, fmtPct, pctTxt, trendClass, assetLabel, metricLabel, opLabel, sideLabel, humanSecondsAgo,
@@ -1615,7 +1651,7 @@
 
     <div class="main-area">
       <header class="topbar">
-        <div>
+        <div class="topbar-left">
           <div class="topbar-title">{{ viewTitles[view] ? viewTitles[view][0] : '' }}</div>
           <div class="topbar-sub">{{ viewTitles[view] ? viewTitles[view][1] : '' }}</div>
         </div>
@@ -1628,7 +1664,7 @@
                   <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ it.title }}</div>
                   <div class="small muted">{{ it.code_label }} · {{ it.source_tag || it.subtitle }}</div>
                 </div>
-                <button class="btn btn-sm btn-primary" :disabled="addingKey === (it.fund_code || it.share_code || it.code_label)" @click="quickAddFromItem(it).then(ok => { if(ok){ quickQuery=''; quickOpen=false; } })">
+                <button class="btn btn-sm btn-primary" :disabled="addingKey === (it.fund_code || it.share_code || it.code_label)" @click="quickAddFromTopBar(it)">
                   {{ addingKey === (it.fund_code || it.share_code || it.code_label) ? '添加中…' : (it.in_db ? '同步' : '添加') }}
                 </button>
               </div>
@@ -1651,7 +1687,7 @@
         <button class="btn btn-sm btn-primary" @click="saveToken">验证</button>
       </div>
 
-      <main class="view-container" style="padding:18px 24px 92px">
+      <main class="view-container">
         <div v-if="overviewLoading || syncing" class="loading-line" aria-hidden="true"></div>
 
         <!-- 首次引导条（不弹窗、可关闭、真实状态自动打勾） -->
@@ -1755,7 +1791,7 @@
                   <div class="inline-actions">
                     <button class="icon-btn" aria-label="上个月" @click="shiftMonth(-1)">‹</button>
                     <span class="mono" style="font-weight:600">{{ calMonth }}</span>
-                    <button class="icon-btn" aria-label="下个月" :disabled="calMonth >= todayStr" @click="shiftMonth(1)">›</button>
+                    <button class="icon-btn" aria-label="下个月" :disabled="calMonth >= todayStr.slice(0, 7)" @click="shiftMonth(1)">›</button>
                   </div>
                 </div>
                 <div class="card-body" style="position:relative">
@@ -1777,10 +1813,12 @@
                   </div>
                   <div v-if="calSelectedDay" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(127,127,127,.12)">
                     <div class="small" style="font-weight:600;margin-bottom:6px">{{ calSelectedDay }} 当日贡献明细</div>
-                    <div v-if="selectedDayItems.length" v-for="it in selectedDayItems" :key="it.name + it.account_name" class="small inline-actions" style="justify-content:space-between;padding:2px 0">
-                      <span>{{ it.name }} <span class="muted">· {{ it.account_name }}</span></span>
-                      <span class="num" :class="trendClass(it.gain)">{{ moneySigned(it.gain) }}</span>
-                    </div>
+                    <template v-if="selectedDayItems.length">
+                      <div v-for="it in selectedDayItems" :key="it.name + it.account_name" class="small inline-actions" style="justify-content:space-between;padding:2px 0">
+                        <span>{{ it.name }} <span class="muted">· {{ it.account_name }}</span></span>
+                        <span class="num" :class="trendClass(it.gain)">{{ moneySigned(it.gain) }}</span>
+                      </div>
+                    </template>
                     <div v-else class="small muted">该日无持仓变动或净值归属记录</div>
                   </div>
                 </div>
@@ -1823,20 +1861,20 @@
           <!-- ==================== 2. 持仓账本 ==================== -->
           <div v-else-if="view === 'ledger'" key="ledger">
             <div class="card">
-              <div class="card-head">
+              <div class="card-head ledger-card-head">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;width:100%">
-                  <div class="seg" style="flex-wrap:wrap">
+                  <div class="seg ledger-seg">
                     <button v-for="t in ledgerTabs" :key="t.key" class="seg-btn" :class="{ active: ledgerTab === t.key }" @click="ledgerTab = t.key">
                       {{ t.label }}<span v-if="t.count" class="badge badge-warn" style="margin-left:5px;padding:0 5px">{{ t.count }}</span>
                     </button>
                   </div>
                   <div class="inline-actions">
                     <button class="btn btn-sm btn-secondary" @click="openAddModal('')">+ 添加产品</button>
-                    <a v-if="mode === 'live'" class="btn btn-sm btn-ghost" href="api/export/transactions.csv" download>导出流水 CSV</a>
+                    <button v-if="mode === 'live'" class="btn btn-sm btn-ghost" @click="downloadTxCsv">导出流水 CSV</button>
                     <button class="btn btn-sm btn-primary" @click="openTxModalFor(null)">+ 记一笔</button>
                   </div>
                 </div>
-                <div v-if="ledgerTab === 'holdings' || ledgerTab === 'closed'" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;width:100%">
+                <div v-if="ledgerTab === 'holdings' || ledgerTab === 'closed'" class="ledger-filter-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;width:100%;min-width:0">
                   <button v-for="f in [{k:'all',t:'全部'},{k:'bank_wealth',t:'银行理财'},{k:'money_fund',t:'货币/活期'},{k:'fund',t:'公募基金'},{k:'etf',t:'场内ETF'},{k:'fixed_deposit',t:'定期'}]" :key="f.k" class="chip" :class="{ active: ledgerAssetFilter === f.k }" @click="ledgerAssetFilter = f.k">{{ f.t }}</button>
                   <input class="input" v-model="ledgerQuery" placeholder="按名称、代码或平台筛选当前结果" style="max-width:260px;padding:6px 10px;margin-left:auto" />
                 </div>
@@ -1844,57 +1882,92 @@
               <div class="card-body">
                 <!-- 持仓表 -->
                 <div v-if="ledgerTab === 'holdings' || ledgerTab === 'closed'">
-                  <div v-if="positionsFiltered.length" class="table-wrap">
-                    <table class="data-table">
-                      <thead>
-                        <tr>
-                          <th>产品 / 份额代码</th>
-                          <th>平台</th>
-                          <th class="num-cell">份额 / 余额</th>
-                          <th class="num-cell">最新净值 / 单价与日期</th>
-                          <th class="num-cell">市值（元）</th>
-                          <th class="num-cell">浮动盈亏 / 率</th>
-                          <th class="num-cell">区间收益</th>
-                          <th style="text-align:right">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="p in positionsFiltered" :key="p.key" class="clickable-row" @click="openDetail(p)">
-                          <td>
-                            <div style="font-weight:600">{{ p.name }}</div>
-                            <div class="small muted tag-row">
-                              <span>{{ p.share_code || p.fund_code || assetLabel(p.asset_type) }}</span>
-                              <span v-if="p.reg_code" class="tag">{{ p.reg_code.slice(-6) }}…</span>
-                              <span class="tag">{{ assetLabel(p.asset_type) }}</span>
-                            </div>
-                          </td>
-                          <td class="small">{{ p.channel_org || '—' }}<div class="muted" style="font-size:11px">{{ p.account_name }}</div></td>
-                          <td class="num-cell num">{{ p.unit_kind === 'income' || p.unit_kind === 'balance' ? fmtNum(p.market_value, 2) : fmtNum(p.shares, 2) }}</td>
-                          <td class="num-cell num">
-                            <div>{{ p.current_price !== null ? fmtNum(p.current_price, 4) : '余额记账' }}</div>
-                            <div class="small muted" style="font-size:11px">{{ p.price_date || '—' }}</div>
-                          </td>
-                          <td class="num-cell num" style="font-weight:600">{{ money(p.market_value) }}<div v-if="p.in_transit > 0" class="small muted" style="font-size:11px;font-weight:400">另有在途 ¥{{ money(p.in_transit) }}</div></td>
-                          <td class="num-cell num" :class="trendClass(p.float_pnl)">{{ moneySigned(p.float_pnl) }}<div class="small">{{ pctTxt(p.float_pnl_pct) }}</div></td>
-                          <td class="num-cell num" :class="trendClass(p.period_gain)">{{ moneySigned(p.period_gain) }}</td>
-                          <td style="text-align:right" @click.stop>
-                            <div class="inline-actions" style="justify-content:flex-end">
-                              <button class="btn btn-sm btn-primary" @click="openTxModalFor(p, 'BUY')">记一笔</button>
-                              <div class="inline-actions" style="position:relative">
-                                <button class="icon-btn" title="更多操作" @click="menuOpen = (menuOpen === p.key ? '' : p.key)">⋯</button>
-                                <div v-if="menuOpen === p.key" class="dropdown-menu" style="right:0;top:34px;z-index:40;min-width:168px">
-                                  <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:flex-start" @click="menuOpen=''; openTxModalFor(p, 'SELL')">记一笔赎回</button>
-                                  <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:flex-start" @click="menuOpen=''; openQuotaTextModal({ dbInstId: p.db_id || p.instrument_id, channel: p.channel_org || '默认渠道' })">记录一次额度快照</button>
-                                  <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:flex-start" @click="menuOpen=''; openRuleModal(refOf(p), 'holding_pnl_pct')">设持仓收益提醒</button>
-                                  <button class="btn btn-ghost btn-sm danger" style="width:100%;justify-content:flex-start;color:#C8372D" @click="menuOpen=''; deleteInstrumentFlow({ ref: p.db_id || p.instrument_id, name: p.name, id: p.db_id })">删除资产档案（可撤销）</button>
+                  <template v-if="positionsFiltered.length">
+                    <div class="table-wrap desktop-pos-table">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>产品 / 份额代码</th>
+                            <th>平台</th>
+                            <th class="num-cell">份额 / 余额</th>
+                            <th class="num-cell">最新净值 / 单价与日期</th>
+                            <th class="num-cell">市值（元）</th>
+                            <th class="num-cell">浮动盈亏 / 率</th>
+                            <th class="num-cell">区间收益</th>
+                            <th style="text-align:right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr v-for="p in positionsFiltered" :key="p.key" class="clickable-row" @click="openDetail(p)">
+                            <td>
+                              <div style="font-weight:600">{{ p.name }}</div>
+                              <div class="small muted tag-row">
+                                <span>{{ p.share_code || p.fund_code || assetLabel(p.asset_type) }}</span>
+                                <span v-if="p.reg_code" class="tag">{{ p.reg_code.slice(-6) }}…</span>
+                                <span class="tag">{{ assetLabel(p.asset_type) }}</span>
+                              </div>
+                            </td>
+                            <td class="small">{{ p.channel_org || '—' }}<div class="muted" style="font-size:11px">{{ p.account_name }}</div></td>
+                            <td class="num-cell num">{{ p.unit_kind === 'income' || p.unit_kind === 'balance' ? money(p.market_value) : fmtNum(p.shares, 2) }}</td>
+                            <td class="num-cell num">
+                              <div>{{ p.current_price !== null && p.current_price !== undefined ? fmtNum(p.current_price, 4) : '余额记账' }}</div>
+                              <div class="small muted" style="font-size:11px">{{ p.price_date || '—' }}</div>
+                            </td>
+                            <td class="num-cell num" style="font-weight:600">{{ money(p.market_value) }}<div v-if="p.in_transit > 0" class="small muted" style="font-size:11px;font-weight:400">另有在途 ¥{{ money(p.in_transit) }}</div></td>
+                            <td class="num-cell num" :class="trendClass(p.float_pnl)">{{ moneySigned(p.float_pnl) }}<div class="small">{{ pctTxt(p.float_pnl_pct) }}</div></td>
+                            <td class="num-cell num" :class="trendClass(p.period_gain)">{{ moneySigned(p.period_gain) }}</td>
+                            <td style="text-align:right" @click.stop>
+                              <div class="inline-actions" style="justify-content:flex-end">
+                                <button class="btn btn-sm btn-primary" @click="openTxModalFor(p, 'BUY')">记一笔</button>
+                                <div class="inline-actions" style="position:relative">
+                                  <button class="icon-btn" title="更多操作" @click="menuOpen = (menuOpen === p.key ? '' : p.key)">⋯</button>
+                                  <div v-if="menuOpen === p.key" class="dropdown-menu" style="right:0;top:34px;z-index:40;min-width:168px">
+                                    <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:flex-start" @click="menuOpen=''; openTxModalFor(p, 'SELL')">记一笔赎回</button>
+                                    <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:flex-start" @click="menuOpen=''; openQuotaTextModal({ dbInstId: p.db_id || p.instrument_id, channel: p.channel_org || '默认渠道' })">记录一次额度快照</button>
+                                    <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:flex-start" @click="menuOpen=''; openRuleModal(refOf(p), 'holding_pnl_pct')">设持仓收益提醒</button>
+                                    <button class="btn btn-ghost btn-sm danger" style="width:100%;justify-content:flex-start;color:#C8372D" @click="menuOpen=''; deleteInstrumentFlow({ ref: p.db_id || p.instrument_id, name: p.name, id: p.db_id })">删除资产档案（可撤销）</button>
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div class="mobile-pos-cards">
+                      <div v-for="p in positionsFiltered" :key="'m' + p.key" class="pos-mcard" @click="openDetail(p)">
+                        <div class="pos-mcard-head">
+                          <div style="min-width:0">
+                            <div class="pos-mcard-title">{{ p.name }}</div>
+                            <div class="pos-mcard-sub">{{ p.channel_org || '—' }} · {{ p.share_code || p.fund_code || assetLabel(p.asset_type) }}</div>
+                          </div>
+                          <span class="tag">{{ assetLabel(p.asset_type) }}</span>
+                        </div>
+                        <div class="pos-mcard-grid">
+                          <div>
+                            <div class="pos-mcard-k">已确认市值</div>
+                            <div class="pos-mcard-v">¥{{ money(p.market_value) }}</div>
+                          </div>
+                          <div>
+                            <div class="pos-mcard-k">浮动盈亏</div>
+                            <div class="pos-mcard-v" :class="trendClass(p.float_pnl)">{{ moneySigned(p.float_pnl) }}</div>
+                            <div class="pos-mcard-sub num" :class="trendClass(p.float_pnl)" style="margin-top:2px">{{ pctTxt(p.float_pnl_pct) }}</div>
+                          </div>
+                          <div>
+                            <div class="pos-mcard-k">区间收益</div>
+                            <div class="pos-mcard-v" :class="trendClass(p.period_gain)">{{ moneySigned(p.period_gain) }}</div>
+                          </div>
+                        </div>
+                        <div class="pos-mcard-foot">
+                          <div>
+                            <span>{{ p.current_price !== null && p.current_price !== undefined ? fmtNum(p.current_price, 4) : '余额记账' }} · {{ p.price_date || '—' }}</span>
+                            <span v-if="p.in_transit > 0" class="badge badge-blue" style="margin-left:6px">在途 ¥{{ money(p.in_transit) }}</span>
+                          </div>
+                          <button class="btn btn-sm btn-primary" @click.stop="openTxModalFor(p, 'BUY')">记一笔</button>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
                   <div v-else class="empty-state muted small" style="text-align:center;padding:36px 12px">
                     {{ ledgerTab === 'closed' ? '还没有已清仓且有盈亏记录的资产。清仓后这里会汇总落袋收益与已实现盈亏。' : '当前筛选条件下没有持仓。' }}
                     <div style="margin-top:12px"><button class="btn btn-sm btn-primary" @click="openTxModalFor(null)">去记一笔</button></div>
@@ -2032,7 +2105,7 @@
                     </div>
                     <div class="form-item"><label>主要购买平台</label><input class="input" v-model="addState.manualChannel" placeholder="如 网商银行、微众银行" /></div>
                   </div>
-                  <div v-if="modal.error && modal.type === 'addProduct'" class="field-error" style="color:#C8372D;margin:8px 0">{{ modal.error }}</div>
+                  <div v-if="addState.manualError" class="field-error" style="color:#C8372D;margin:8px 0">{{ addState.manualError }}</div>
                   <button class="btn btn-primary" :disabled="modal.busy" @click="manualAddProduct">确认建档并加入自选</button>
                 </div>
               </div>
@@ -2266,35 +2339,37 @@
                     </div>
                     <div class="collapse-wrap" :class="{ 'is-open': openHelpSection === 'notifyCfg' }" style="margin-top:10px">
                       <div>
-                        <div class="form-grid" style="margin-top:10px">
-                          <div class="form-item">
-                            <label>提醒接收方式</label>
-                            <select class="input" v-model="settings.notify_channel">
-                              <option value="inapp">仅站内消息中心</option>
-                              <option value="ntfy">ntfy 手机推送（免费、无需微信订阅配额）</option>
-                              <option value="wework">企业微信群机器人 Webhook</option>
-                              <option value="email">邮件（SMTP）</option>
-                            </select>
+                        <template v-if="mode === 'live'">
+                          <div class="form-grid" style="margin-top:10px">
+                            <div class="form-item">
+                              <label>提醒接收方式</label>
+                              <select class="input" v-model="settings.notify_channel">
+                                <option value="inapp">仅站内消息中心</option>
+                                <option value="ntfy">ntfy 手机推送（免费、无需微信订阅配额）</option>
+                                <option value="wework">企业微信群机器人 Webhook</option>
+                                <option value="email">邮件（SMTP）</option>
+                              </select>
+                            </div>
+                            <div v-if="settings.notify_channel === 'ntfy'" class="form-item">
+                              <label>ntfy 主题地址（https://ntfy.sh/你的专属主题名）</label>
+                              <input class="input" v-model="settings.ntfy_url" placeholder="例如 https://ntfy.sh/navpulse-你的随机后缀" />
+                              <div class="field-hint small muted">在手机 ntfy App 订阅同一个主题名即可收推送；主题名起长一点、难猜一点。</div>
+                            </div>
+                            <div v-if="settings.notify_channel === 'wework'" class="form-item">
+                              <label>企业微信机器人 Webhook 地址</label>
+                              <input class="input" v-model="settings.wework_webhook" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
+                            </div>
+                            <template v-if="settings.notify_channel === 'email'">
+                              <div class="form-item"><label>SMTP 服务器与端口</label><div class="inline-actions"><input class="input" v-model="settings.smtp_host" placeholder="smtp.qq.com / smtp.163.com" /><input class="input" style="max-width:90px" v-model="settings.smtp_port" placeholder="465" /></div></div>
+                              <div class="form-item"><label>邮箱账号</label><input class="input" v-model="settings.smtp_user" placeholder="发件邮箱地址" /></div>
+                              <div class="form-item"><label>授权码（不是登录密码）</label><input type="password" class="input" v-model="settings.smtp_pass" placeholder="__SET__ 表示已保存" /></div>
+                              <div class="form-item"><label>收件邮箱</label><input class="input" v-model="settings.smtp_to" placeholder="默认同发件邮箱" /></div>
+                            </template>
                           </div>
-                          <div v-if="settings.notify_channel === 'ntfy'" class="form-item">
-                            <label>ntfy 主题地址（https://ntfy.sh/你的专属主题名）</label>
-                            <input class="input" v-model="settings.ntfy_url" placeholder="例如 https://ntfy.sh/navpulse-你的随机后缀" />
-                            <div class="field-hint small muted">在手机 ntfy App 订阅同一个主题名即可收推送；主题名起长一点、难猜一点。</div>
-                          </div>
-                          <div v-if="settings.notify_channel === 'wework'" class="form-item">
-                            <label>企业微信机器人 Webhook 地址</label>
-                            <input class="input" v-model="settings.wework_webhook" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
-                          </div>
-                          <template v-if="settings.notify_channel === 'email'">
-                            <div class="form-item"><label>SMTP 服务器与端口</label><div class="inline-actions"><input class="input" v-model="settings.smtp_host" placeholder="smtp.qq.com / smtp.163.com" /><input class="input" style="max-width:90px" v-model="settings.smtp_port" placeholder="465" /></div></div>
-                            <div class="form-item"><label>邮箱账号</label><input class="input" v-model="settings.smtp_user" placeholder="发件邮箱地址" /></div>
-                            <div class="form-item"><label>授权码（不是登录密码）</label><input type="password" class="input" v-model="settings.smtp_pass" placeholder="__SET__ 表示已保存" /></div>
-                            <div class="form-item"><label>收件邮箱</label><input class="input" v-model="settings.smtp_to" placeholder="默认同发件邮箱" /></div>
-                          </template>
-                        </div>
-                        <div v-if="mode !== 'live'" class="small muted" style="margin:8px 0">静态门户不持有 SMTP/Webhook 密钥；外部推送请在本机实时模式配置，静态模式的提醒规则会在你打开本页时写入上方消息中心。</div>
+                        </template>
+                        <div v-else class="small muted" style="margin:8px 0;line-height:1.7">静态托管不保存推送密钥，外部推送请用本机实时模式；提醒规则触发后仅写入上方站内消息中心。</div>
                         <div class="inline-actions" style="margin-top:10px">
-                          <button class="btn btn-sm btn-primary" :disabled="settingsBusy" @click="saveNotifySettings">保存推送设置</button>
+                          <button v-if="mode === 'live'" class="btn btn-sm btn-primary" :disabled="settingsBusy" @click="saveNotifySettings">保存推送设置</button>
                           <button class="btn btn-sm btn-secondary" :disabled="settingsBusy" @click="testNotifyPush">发送测试消息</button>
                         </div>
                       </div>
@@ -2353,10 +2428,10 @@
                   </div>
                   <div class="kv-grid">
                     <div class="kv-item"><dt>期末已确认市值</dt><dd>¥{{ money(ov.totals.confirmed_market_value || 0) }}</dd></div>
-                    <div class="kv-item"><dt>区间外部净投入</dt><dd>¥{{ money(ov.totals.net_invested || 0) }}</dd></div>
+                    <div class="kv-item"><dt>区间外部净投入</dt><dd>¥{{ money(ov.totals.period_external_flow || 0) }}</dd></div>
                     <div class="kv-item"><dt>区间收益</dt><dd :class="trendClass(ov.totals.period_gain)">{{ moneySigned(ov.totals.period_gain || 0) }}</dd></div>
                     <div class="kv-item"><dt>修正 Dietz 收益率</dt><dd>{{ pctTxt(ov.totals.period_dietz_pct) }}</dd></div>
-                    <div class="kv-item"><dt>XIRR 年化收益率</dt><dd>{{ pctTxt(ov.totals.period_xirr_pct) }}</dd></div>
+                    <div class="kv-item"><dt>XIRR 年化（本区间口径）</dt><dd>{{ pctTxt(ov.totals.period_xirr_pct) }}</dd></div>
                     <div class="kv-item"><dt>在途待确认金额</dt><dd>¥{{ money(ov.totals.in_transit || 0) }}</dd></div>
                   </div>
                   <VChart :option="trendChartOption" :height="250"></VChart>
@@ -2365,7 +2440,7 @@
                     <table class="data-table">
                       <thead><tr><th>产品 / 账户</th><th class="num-cell">期末市值</th><th class="num-cell">区间收益</th><th class="num-cell">区间 Dietz</th><th class="num-cell">全周期 XIRR</th><th class="num-cell">对账</th></tr></thead>
                       <tbody>
-                        <tr v-for="p in (ov.positions || []).filter(x => x.market_value > 0 || x.in_transit > 0)" :key="p.key">
+                        <tr v-for="p in (ov.positions || []).filter(x => x.market_value > 0 || x.in_transit > 0 || Math.abs(x.period_gain || 0) > 0.005)" :key="p.key">
                           <td><strong>{{ p.name }}</strong><div class="small muted">{{ p.account_name }}</div></td>
                           <td class="num-cell num">{{ money(p.market_value) }}</td>
                           <td class="num-cell num" :class="trendClass(p.period_gain)">{{ moneySigned(p.period_gain) }}</td>
@@ -2432,7 +2507,7 @@
                       <div style="padding:14px;border-radius:12px;background:rgba(127,127,127,.05);margin-top:8px">
                         <div class="small muted">按复利不变粗估日均万份收益</div>
                         <div class="num" style="font-size:26px;font-weight:700;margin:4px 0">{{ fmtNum(calcResults.targetW, 4) }} <span class="small muted">元/万份</span></div>
-                        <p class="small muted" style="margin:0">例：10000 元本金、年化 2.0% 约相当于每天万份收益 0.548 元。</p>
+                        <p class="small muted" style="margin:0">例：10000 元本金、年化 2.0% 约相当于每天万份收益 0.543 元。</p>
                       </div>
                     </div>
                   </div>
@@ -2493,6 +2568,13 @@
                       <button class="btn btn-sm btn-ghost" @click="onCsvPaste">填入模板试试</button>
                     </div>
                     <textarea v-model="csvState.text" class="input mono" rows="4" placeholder="代码,产品名称,资产类型,方向,申请日,确认日,金额,份额,净值,手续费,备注..." style="font-size:12px"></textarea>
+                    <div class="form-item" style="margin-top:8px">
+                      <label class="small">导入到账户</label>
+                      <select class="input" v-model="csvState.accountId">
+                        <option value="">自动创建默认导入账户</option>
+                        <option v-for="a in (ov.accounts || [])" :key="a.id" :value="a.id">{{ a.name }}（{{ a.channel_org || a.name }}）</option>
+                      </select>
+                    </div>
                     <div class="inline-actions" style="margin-top:8px">
                       <button class="btn btn-sm btn-primary" :disabled="modal.busy || !csvState.text" @click="runCsvImport">{{ modal.busy && !modal.type ? '正在导入…' : '校验并导入' }}</button>
                     </div>
@@ -2704,7 +2786,7 @@
               </div>
               <div class="form-item">
                 <label>放在哪个平台 / 渠道 *</label>
-                <input class="input" list="channel-options" v-model="txForm.channel_org" placeholder="如 微众银行、招商银行、支付宝" />
+                <input class="input" list="channel-options" v-model="txForm.channel_org" @input="txForm.account_id = null" placeholder="如 微众银行、招商银行、支付宝" />
                 <datalist id="channel-options">
                   <option v-for="a in (ov.accounts || [])" :key="a.id" :value="a.channel_org || a.name"></option>
                   <option value="微众银行"></option><option value="招商银行"></option><option value="支付宝"></option><option value="微信零钱通"></option><option value="网商银行"></option><option value="证券公司"></option>
@@ -2823,8 +2905,9 @@
               <div class="form-item"><label>代码（可空）</label><input class="input" v-model="addState.manualCode" /></div>
               <div class="form-item"><label>类型</label><select class="input" v-model="addState.manualKind"><option value="bank_wealth_nav">净值型理财</option><option value="money">货币基金/活期</option><option value="fixed">定期存款</option></select></div>
               <div class="form-item"><label>平台</label><input class="input" v-model="addState.manualChannel" /></div>
-              <div><button class="btn btn-sm btn-primary" @click="manualAddProduct">保存档案</button></div>
+              <div><button class="btn btn-sm btn-primary" :disabled="modal.busy" @click="manualAddProduct">保存档案</button></div>
             </div>
+            <div v-if="modal.error" class="small" style="color:#C8372D;margin-top:8px">{{ modal.error }}</div>
           </div>
         </div>
 

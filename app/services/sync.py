@@ -128,6 +128,7 @@ def sync_funds_batch(db: Session, codes: list[str], pages: int = 1, watch: bool 
             results.append({"code": code, "ok": True, "instrument_id": inst.id, "provider_key": inst.provider_key,
                             "name": inst.name, "asset_type": at, "unit_kind": unit_kind, "records": n, "as_of": as_of, "auto_confirmed": auto_n})
         except Exception as exc:
+            db.rollback()  # 单品异常回滚 Session 失败态，避免污染后续品种（Codex #38）
             _log(db, "eastmoney", "lsjz_sync", "error", t0, 0, "", str(exc), None, tenant_id)
             results.append({"code": code, "ok": False, "error": str(exc)})
     ok_count = sum(1 for r in results if r["ok"])
@@ -135,7 +136,7 @@ def sync_funds_batch(db: Session, codes: list[str], pages: int = 1, watch: bool 
 
 
 def sync_quotes_batch(db: Session, secids: list[str], create_missing: bool = True,
-                      asset_type: str | None = None, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+                      asset_type: str | None = None, tenant_id: int = DEFAULT_TENANT_ID, watch: bool = True) -> dict:
     t0 = time.perf_counter()
     try:
         quotes, _ = tq.fetch_quotes(secids)
@@ -152,7 +153,7 @@ def sync_quotes_batch(db: Session, secids: list[str], create_missing: bool = Tru
             at = asset_type or ("reverse_repo" if q["code"] in {s[2:] for s in DEFAULT_REPO_SECIDS} or "GC00" in q["name"] or "R-00" in q["name"] else ("etf" if q["code"].startswith(("5", "1")) else "stock"))
             inst = lg.upsert_instrument(db, {
                 "asset_type": at, "name": q["name"], "secid": sec, "share_code": q["code"],
-                "provider": "tencent", "unit_kind": "balance" if at == "reverse_repo" else "market",
+                "provider": "tencent", "unit_kind": "balance" if at == "reverse_repo" else "market", "watchlisted": bool(watch),
             }, tenant_id)
         if inst is not None:
             qdt = lg.dt(q.get("quote_time")) or datetime.now()
@@ -168,6 +169,29 @@ def sync_quotes_batch(db: Session, secids: list[str], create_missing: bool = Tru
                 saved += 1
         out_items.append(q)
     db.commit()
+
+    # 场内 ETF/股票首次建档若缺少历史行情序列，自动回填近 120 个交易日前复权收盘价（供详情曲线与区间估值基准）
+    for inst in list(db.scalars(select(Instrument).where(Instrument.tenant_id == tenant_id, Instrument.unit_kind == "market")).all()):
+        existing_cnt = len(db.scalars(select(MarketQuote.id).where(MarketQuote.instrument_id == inst.id).limit(20)).all())
+        if existing_cnt >= 20:
+            continue
+        try:
+            kl = tq.fetch_kline_daily(inst.secid, days=120)
+            exist_dates = {q.quote_time.date() for q in db.scalars(select(MarketQuote).where(MarketQuote.instrument_id == inst.id)).all()}
+            added_k = 0
+            for r in kl:
+                d_obj = date.fromisoformat(r["date"])
+                if d_obj in exist_dates:
+                    continue
+                qtime = datetime(d_obj.year, d_obj.month, d_obj.day, 15, 0, 0)
+                db.add(MarketQuote(tenant_id=tenant_id, instrument_id=inst.id, quote_time=qtime, kind="market", price=r["close"], change_pct=None, source="tencent_kline"))
+                exist_dates.add(d_obj)
+                added_k += 1
+            if added_k:
+                db.commit()
+        except Exception as kexc:
+            db.rollback()
+            _log(db, "tencent", "kline_backfill", "skipped", t0, 0, "", str(kexc)[:120], inst.id, tenant_id)
     max_qt = max((q.get("quote_time") or "" for q in quotes), default="")
     _log(db, "tencent", "quotes", "ok", t0, saved, max_qt, f"拉取 {len(quotes)} 个行情代码", None, tenant_id)
     return {"ok": True, "saved": saved, "quotes": out_items}
@@ -241,7 +265,7 @@ def sync_bocwm_product(db: Session, share_code: str, pages: int = 1, name_hint: 
     inst = lg.upsert_instrument(db, {
         "asset_type": "bank_wealth", "name": name, "manager_org": "中银理财有限责任公司",
         "channel_org": channel_org, "share_code": data["product_code"], "provider": "bocwm",
-        "unit_kind": data["unit_kind"], "term_text": term_text, "external_id": ext_id,
+        "unit_kind": data["unit_kind"], "term_text": term_text, "external_id": ext_id, "currency": data.get("currency") or "CNY",
         "watchlisted": watch, "meta": {"detail_url": detail_url, "unit_kind": data["unit_kind"]},
     }, tenant_id)
     if data.get("reg_code") and not data.get("reg_codes_multi") and not inst.reg_code:
@@ -265,12 +289,14 @@ def sync_bocwm_product(db: Session, share_code: str, pages: int = 1, name_hint: 
     }
 
 
-def sync_bocwm_batch(db: Session, share_codes: list[str], pages: int = 1, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
+def sync_bocwm_batch(db: Session, share_codes: list[str], pages: int = 1, tenant_id: int = DEFAULT_TENANT_ID, watch: bool = True) -> dict:
     out = []
     for sc in list(dict.fromkeys(s.strip() for s in share_codes if s and s.strip())):
         try:
-            out.append(sync_bocwm_product(db, sc, pages=pages, tenant_id=tenant_id))
+            out.append(sync_bocwm_product(db, sc, pages=pages, tenant_id=tenant_id, watch=watch))
         except Exception as exc:
+            db.rollback()  # 防止前一只失败留下的脏会话连累后一只
+            _log(db, "bocwm", "nav_series", "error", time.perf_counter(), 0, "", str(exc), None, tenant_id)
             out.append({"ok": False, "code": sc, "error": str(exc)})
     ok = sum(1 for r in out if r.get("ok"))
     return {"ok": ok > 0 or not out, "succeeded": ok, "failed": len(out) - ok, "results": out}
@@ -282,7 +308,7 @@ def refresh_watchlist(db: Session, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
     boc_codes = [i.share_code for i in insts if i.provider == "bocwm" and i.share_code and (i.watchlisted or i.id in _held_ids(db, tenant_id))]
     secids = [i.secid for i in insts if i.secid and (i.watchlisted or i.id in _held_ids(db, tenant_id)) and i.provider == "tencent"]
     r_funds = sync_funds_batch(db, fund_codes, pages=1, watch=False, tenant_id=tenant_id) if fund_codes else {"succeeded": 0, "failed": 0}
-    r_boc = sync_bocwm_batch(db, boc_codes, pages=1, tenant_id=tenant_id) if boc_codes else {"succeeded": 0, "failed": 0}
+    r_boc = sync_bocwm_batch(db, boc_codes, pages=1, tenant_id=tenant_id, watch=False) if boc_codes else {"succeeded": 0, "failed": 0}
     r_quotes = sync_quotes_batch(db, secids, create_missing=False, tenant_id=tenant_id) if secids else {"ok": True, "saved": 0}
     return {"funds": r_funds, "bank_wealth": r_boc, "quotes": r_quotes, "finished_at": datetime.now().isoformat(timespec="seconds")}
 

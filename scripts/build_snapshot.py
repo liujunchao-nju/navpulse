@@ -64,16 +64,34 @@ def worker_run(out_dir: Path) -> int:
 
 
 def merge_fallback(payload: dict, prev: dict | None) -> dict:
+    """只针对当前公开观察池白名单品种做上次快照回退，已移出观察池的旧品种绝不复活（Codex #43）。"""
+    allowed_fallback_keys = (
+        {f"fund:{c}" for c in PUBLIC_FUND_CODES}
+        | {f"bocwm:{sc}" for sc in PUBLIC_BOCWM_CODES}
+        | {it["provider_key"] for it in payload.get("instruments", []) if it.get("provider") == "tencent"}
+    )
+    # 先按 provider_key 去重当前结果
+    current_map: dict[str, dict] = {}
+    for it in payload.get("instruments", []):
+        current_map[it["provider_key"]] = it
+    payload["instruments"] = list(current_map.values())
     if not prev:
         return payload
-    cur_ok_keys = {it.get("provider_key") for it in payload.get("instruments", []) if it.get("series")}
+    prev_map = {it.get("provider_key"): it for it in prev.get("instruments", []) if it.get("provider_key")}
     added = 0
-    for it in prev.get("instruments", []):
-        pk = it.get("provider_key")
-        if pk and pk not in cur_ok_keys and it.get("series"):
-            it["fallback_from_previous"] = True
-            payload["instruments"].append(it)
+    for pk in allowed_fallback_keys:
+        cur = current_map.get(pk)
+        if (cur is None or not cur.get("series")) and prev_map.get(pk, {}).get("series"):
+            repl = dict(prev_map[pk])
+            repl["fallback_from_previous"] = True
+            if cur is not None:
+                # 保留当前名称元数据，替换序列
+                for k in ("name", "metrics"):
+                    if cur.get(k):
+                        repl[k] = cur[k]
+            current_map[pk] = repl
             added += 1
+    payload["instruments"] = list(current_map.values())
     if added:
         payload["fallback_note"] = f"{added} 个品种本次抓取未成功，已回退保留上次公开快照（请以卡片上的净值归属日为准）"
     if (not payload.get("repo_rates") or not payload["repo_rates"].get("items")) and prev.get("repo_rates"):
@@ -105,7 +123,9 @@ def main() -> int:
         catalog_file = out_json / "bocwm_catalog.json"
         catalog_text = catalog_file.read_text(encoding="utf-8") if catalog_file.exists() else "[]"
 
-    prev_file = ROOT / "frontend" / "data" / "snapshot.json"
+    prev_file = Path(os.environ["PREV_SNAPSHOT_FILE"]) if os.environ.get("PREV_SNAPSHOT_FILE") else (ROOT / "frontend" / "data" / "snapshot.json")
+    if not prev_file.exists():
+        prev_file = ROOT / "frontend" / "data" / "snapshot.json"
     prev = None
     if prev_file.exists():
         try:

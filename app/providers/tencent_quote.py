@@ -6,6 +6,32 @@ from datetime import datetime
 from .http import ProviderError, request_text, to_float
 
 QUOTE_URL = "https://qt.gtimg.cn/q="
+KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+
+
+def parse_kline_payload(payload: dict, secid: str) -> list[dict]:
+    """解析腾讯日 K 返回（qfqday 或 day）：[date, open, close, high, low, volume]，取收盘价 close。"""
+    node = (payload.get("data") or {}).get(secid) or {}
+    rows = node.get("qfqday") or node.get("day") or []
+    out = []
+    for r in rows:
+        if len(r) < 3:
+            continue
+        c = to_float(r[2], allow_none=True)
+        if c is not None and c > 0 and len(str(r[0])) == 10:
+            out.append({"date": str(r[0]), "close": c})
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+def fetch_kline_daily(secid: str, days: int = 120) -> list[dict]:
+    body, _ = request_text(
+        "GET", KLINE_URL,
+        params={"param": f"{secid},day,,,{min(max(days, 20), 500)},qfq"},
+        headers={"Referer": "https://gu.qq.com/"}, expect_json=True,
+    )
+    import json
+    return parse_kline_payload(json.loads(body), secid)
 
 
 def normalize_secid(raw: str) -> str:

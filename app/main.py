@@ -157,10 +157,16 @@ def delete_instrument(inst_id: int, force: bool = False, db: Session = Depends(g
     if not inst:
         raise HTTPException(404, "资产不存在")
     tx_cnt = len(db.scalars(select(Transaction).where(Transaction.instrument_id == inst.id)).all())
-    if tx_cnt and not force:
-        raise HTTPException(409, f"该资产下还有 {tx_cnt} 笔流水，请先导出备份或确认强制删除（force=true）")
+    bal_cnt = len(db.scalars(select(BalanceSnapshot).where(BalanceSnapshot.instrument_id == inst.id)).all())
+    if (tx_cnt or bal_cnt) and not force:
+        raise HTTPException(409, f"该资产下还有 {tx_cnt} 笔流水、{bal_cnt} 条手工快照，请先导出备份或确认强制删除（force=true）")
     from sqlalchemy import delete as sql_delete
-    db.execute(sql_delete(Transaction).where(Transaction.instrument_id == inst.id))
+    for mdl in (Transaction, BalanceSnapshot, MarketQuote, QuotaSnapshot, NavPoint, IncomePoint):
+        db.execute(sql_delete(mdl).where(mdl.instrument_id == inst.id))
+    # 清理指向该资产规则的告警引用后再删规则
+    rids = [r.id for r in db.scalars(select(AlertRule).where(AlertRule.instrument_id == inst.id)).all()]
+    if rids:
+        db.execute(sql_delete(AlertEvent).where(AlertEvent.rule_id.in_(rids)))
     db.execute(sql_delete(AlertRule).where(AlertRule.instrument_id == inst.id))
     db.execute(sql_delete(Instrument).where(Instrument.id == inst.id))
     db.commit()
@@ -179,6 +185,13 @@ def instrument_series(inst_id: int, days: int = 120, db: Session = Depends(get_d
         series = [{"date": k, **v} for k, v in sorted(inc_map.items())]
         m = cp.compute_instrument_metrics({"unit_kind": inst.unit_kind, "asset_type": inst.asset_type, "income_map": inc_map}, date.today())
         return {"instrument": lg.instrument_to_dict(inst), "series_kind": "income", "series": series, "metrics": m}
+    if inst.unit_kind == "market":
+        # 场内 ETF/股票行情存于 MarketQuote，详情走势图也应读取行情表（Codex #37）
+        qs = db.scalars(select(MarketQuote).where(MarketQuote.instrument_id == inst.id, MarketQuote.kind == "market").order_by(MarketQuote.quote_time.desc()).limit(days)).all()
+        pm_m = {q.quote_time.date().isoformat(): q.price for q in reversed(qs)}
+        series_m = [{"date": k, "unit_nav": v, "acc_nav": v} for k, v in sorted(pm_m.items())]
+        m_m = cp.compute_instrument_metrics({"unit_kind": "nav", "asset_type": inst.asset_type, "price_map": pm_m}, date.today())
+        return {"instrument": lg.instrument_to_dict(inst), "series_kind": "nav", "series": series_m, "metrics": m_m}
     rows = db.scalars(select(NavPoint).where(NavPoint.instrument_id == inst.id).order_by(NavPoint.nav_date.desc()).limit(days)).all()
     pm = {r.nav_date.isoformat(): r.unit_nav for r in reversed(rows)}
     series = [{"date": r.nav_date.isoformat(), "unit_nav": r.unit_nav, "acc_nav": r.acc_nav, "change_pct": r.change_pct, "source": r.source} for r in reversed(rows)]
@@ -233,10 +246,11 @@ def manual_nav(payload: dict = Body(...), db: Session = Depends(get_db)):
 
 @app.get("/api/transactions")
 def list_txs(status: str | None = None, limit: int = 500, db: Session = Depends(get_db)):
-    q = select(Transaction).where(Transaction.tenant_id == _tenant()).order_by(Transaction.id.desc()).limit(min(limit, 2000))
-    rows = db.scalars(q).all()
+    q = select(Transaction).where(Transaction.tenant_id == _tenant())
     if status:
-        rows = [t for t in rows if t.status == status]
+        q = q.where(Transaction.status == status)  # 先按状态过滤再 limit，避免较早的在途被截掉
+    q = q.order_by(Transaction.id.desc()).limit(min(limit, 2000))
+    rows = db.scalars(q).all()
     imap = {i.id: i.name for i in db.scalars(select(Instrument).where(Instrument.tenant_id == _tenant())).all()}
     amap = {a.id: a.name for a in db.scalars(select(Account).where(Account.tenant_id == _tenant())).all()}
     return [lg.tx_to_dict(t) | {"instrument_name": imap.get(t.instrument_id, ""), "account_name": amap.get(t.account_id, "")} for t in rows]
@@ -255,6 +269,8 @@ def cancel_tx(tx_id: int, db: Session = Depends(get_db)):
     tx = db.scalar(select(Transaction).where(Transaction.id == tx_id, Transaction.tenant_id == _tenant()))
     if not tx:
         raise HTTPException(404, "流水不存在")
+    if tx.status != "pending":
+        raise HTTPException(400, "只有待确认流水可取消；已确认流水请删除（系统会做超卖保护校验）")
     tx.status = "cancelled"
     db.commit()
     return lg.tx_to_dict(tx)
@@ -262,12 +278,20 @@ def cancel_tx(tx_id: int, db: Session = Depends(get_db)):
 
 @app.delete("/api/transactions/{tx_id}")
 def delete_tx(tx_id: int, db: Session = Depends(get_db)):
-    tx = db.scalar(select(Transaction).where(Transaction.id == tx_id, Transaction.tenant_id == _tenant()))
-    if not tx:
-        raise HTTPException(404, "流水不存在")
-    db.delete(tx)
-    db.commit()
-    return {"ok": True}
+    try:
+        lg.delete_transaction_checked(db, tx_id, _tenant())
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/transactions/restore")
+def restore_tx(body: dict = Body(...), db: Session = Depends(get_db)):
+    """按原始落库字段精确恢复单条流水（撤销删除用），按 external_ref 幂等去重、不写余额副作用。"""
+    try:
+        return {"ok": True, "transaction": lg.restore_transaction_exact(db, body, _tenant())}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.post("/api/balances")
@@ -315,8 +339,12 @@ def collector_quota(payload: list[sch.QuotaSnapshotIn], request: Request, db: Se
     import os
     token_cfg = os.environ.get("NAVPULSE_COLLECTOR_TOKEN", "")
     client_host = request.client.host if request.client else ""
-    if token_cfg and request.headers.get("X-Collector-Token") != token_cfg and client_host not in ("127.0.0.1", "::1", "localhost"):
-        raise HTTPException(401, "采集器令牌无效")
+    is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+    if not is_loopback:
+        if not token_cfg:
+            raise HTTPException(403, "非本机来源调用采集上传接口必须先配置 NAVPULSE_COLLECTOR_TOKEN")
+        if request.headers.get("X-Collector-Token") != token_cfg:
+            raise HTTPException(401, "采集器令牌无效")
     if len(payload) > 100:
         raise HTTPException(400, "单次最多提交 100 条额度快照")
     saved, errs = 0, []
@@ -352,7 +380,7 @@ def probe_public_quota(payload: dict = Body(...), db: Session = Depends(get_db))
         raise HTTPException(400, f"域名解析失败：{exc}")
 
     try:
-        body, meta = request_text("GET", url, min_interval=2.0, retries=0)
+        body, meta = request_text("GET", url, min_interval=2.0, retries=0, allow_redirects=False)
     except Exception as exc:
         return {"ok": False, "error": str(exc), "hint": "页面可能拦截非浏览器访问或需动态渲染；请直接在浏览器查看后一键打卡，或粘贴页面文字自动识别。"}
     soup = BeautifulSoup(body, "html.parser")

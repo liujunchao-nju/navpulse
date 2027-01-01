@@ -12,6 +12,13 @@ def test_exchange_etf_and_repo_routing_pure():
     assert sa.is_repo_code("204001") != sa.is_exchange_etf_code("204001")
 
 
+def test_tencent_kline_parse_indices():
+    from app.providers.tencent_quote import parse_kline_payload
+    payload = {"data": {"sh510300": {"qfqday": [["2026-12-30", "3.981", "4.032", "4.039", "3.977", "100"], ["2026-12-31", "4.023", "4.067", "4.074", "4.022", "200"]]}}}
+    rows = parse_kline_payload(payload, "sh510300")
+    assert rows[-1] == {"date": "2026-12-31", "close": 4.067}
+
+
 def test_partial_gztime_never_breaks_official_nav(monkeypatch):
     from app.providers import eastmoney_fund as em
 

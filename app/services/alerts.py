@@ -39,35 +39,45 @@ def send_notification(db: Session, title: str, body: str, force_channel: str | N
     channel = force_channel or get_setting(db, "notify_channel", "inapp")
     notes = []
     ok_any = False
+    attempted = False
 
     if channel in ("ntfy", "both_ntfy_wework", "all"):
         ntfy_url = (get_setting(db, "ntfy_url") or os.environ.get("NTFY_URL") or "").strip()
         if ntfy_url:
+            attempted = True
             try:
-                # 仅允许公网 https 的 ntfy 地址，避免把提醒发到内网 SSRF 地址
-                if not ntfy_url.startswith("https://") or any(x in ntfy_url for x in ("127.0.0.1", "localhost", "192.168.", "10.")):
-                    notes.append("ntfy 地址需为公网 https URL")
+                import ipaddress, socket
+                from urllib.parse import urlparse
+                pu = urlparse(ntfy_url)
+                if pu.scheme != "https" or not pu.hostname:
+                    notes.append("ntfy 地址需为合法 https URL")
                 else:
-                    r = httpx.post(ntfy_url, content=body.encode("utf-8"), headers={
-                        "Title": "NavPulse Notification", "Priority": "default", "Tags": "chart_with_upwards_trend",
-                    }, timeout=10.0, trust_env=False)
-                    if r.status_code < 300:
-                        ok_any = True
-                        notes.append("ntfy 已送达")
+                    ips = socket.getaddrinfo(pu.hostname, 443, proto=socket.IPPROTO_TCP)
+                    bad_ip = any(ipaddress.ip_address(i[4][0]).is_private or ipaddress.ip_address(i[4][0]).is_loopback or ipaddress.ip_address(i[4][0]).is_reserved for i in ips)
+                    if bad_ip:
+                        notes.append("ntfy 域名解析到非公网地址，已拒绝")
                     else:
-                        notes.append(f"ntfy HTTP {r.status_code}")
+                        r = httpx.post(ntfy_url, content=body.encode("utf-8"), headers={
+                            "Title": "NavPulse Notification", "Priority": "default", "Tags": "chart_with_upwards_trend",
+                        }, timeout=10.0, trust_env=False, follow_redirects=False)
+                        if 200 <= r.status_code < 300:
+                            ok_any = True
+                            notes.append("ntfy 已送达")
+                        else:
+                            notes.append(f"ntfy HTTP {r.status_code}")
             except Exception as exc:
                 notes.append(f"ntfy 发送失败：{str(exc)[:80]}")
 
     if channel in ("wework", "both_ntfy_wework", "all"):
         wework_url = (get_setting(db, "wework_webhook") or os.environ.get("WEWORK_WEBHOOK") or "").strip()
         if wework_url:
+            attempted = True
             if not wework_url.startswith("https://qyapi.weixin.qq.com/"):
                 notes.append("企业微信 webhook 域名非官方 qyapi.weixin.qq.com，已拦截")
             else:
                 try:
                     content = f"**{title}**\n> {body}".replace("\n", "\n> ")
-                    r = httpx.post(wework_url, json={"msgtype": "markdown", "markdown": {"content": content[:3800]}}, timeout=10.0, trust_env=False)
+                    r = httpx.post(wework_url, json={"msgtype": "markdown", "markdown": {"content": content[:3800]}}, timeout=10.0, trust_env=False, follow_redirects=False)
                     j = r.json()
                     if r.status_code == 200 and j.get("errcode") == 0:
                         ok_any = True
@@ -83,6 +93,7 @@ def send_notification(db: Session, title: str, body: str, force_channel: str | N
         password = get_setting(db, "smtp_pass") or os.environ.get("SMTP_PASS", "")
         to_addr = get_setting(db, "smtp_to") or os.environ.get("SMTP_TO", "") or user
         if host and user and password and to_addr:
+            attempted = True
             try:
                 port = int(get_setting(db, "smtp_port") or os.environ.get("SMTP_PORT", "465"))
                 msg = EmailMessage()
@@ -104,9 +115,11 @@ def send_notification(db: Session, title: str, body: str, force_channel: str | N
             except Exception as exc:
                 notes.append(f"邮件发送失败：{str(exc)[:80]}")
 
-    if channel == "inapp" or not notes:
+    if channel == "inapp":
         return True, "已写入站内消息中心"
-    return ok_any, "；".join(notes) or "已写入站内消息中心"
+    if not attempted:
+        return False, "已选外部推送通道但缺少必要配置（地址/邮箱字段为空），未外发，仅保留站内消息"
+    return ok_any, "；".join(notes) or "外部推送未完成"
 
 
 def run_rules_once(db: Session, notify: bool = True, now_dt: datetime | None = None,
@@ -126,8 +139,10 @@ def run_rules_once(db: Session, notify: bool = True, now_dt: datetime | None = N
             continue
         cooldown = r.cooldown_minutes or 360
         cutoff = now_dt - timedelta(minutes=cooldown)
+        dedup_key = f"r{r.id}:{c['dedup_suffix']}"
         recent = db.scalar(select(AlertEvent).where(
             AlertEvent.tenant_id == tenant_id, AlertEvent.rule_id == r.id,
+            AlertEvent.dedup_key == dedup_key,  # 按“规则×产品×渠道”去重，不误吞其他产品（Codex #33）
             AlertEvent.triggered_at >= cutoff,
         ).order_by(AlertEvent.triggered_at.desc()).limit(1))
         if recent is not None:
@@ -135,7 +150,7 @@ def run_rules_once(db: Session, notify: bool = True, now_dt: datetime | None = N
             continue
         ev = AlertEvent(
             tenant_id=tenant_id, rule_id=r.id, severity=c["severity"], category=c["category"],
-            title=c["title"], message=c["message"], dedup_key=f"r{r.id}:{c['dedup_suffix']}",
+            title=c["title"], message=c["message"], dedup_key=dedup_key,
             triggered_at=now_dt, delivered=False,
         )
         db.add(ev)

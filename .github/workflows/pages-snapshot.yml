@@ -37,8 +37,23 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Fetch last published snapshot for fallback
+        continue-on-error: true
+        shell: bash
+        run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          OWNER_LOWER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          if [ "$REPO_NAME" = "$GITHUB_REPOSITORY_OWNER.github.io" ]; then
+            BASE="https://${OWNER_LOWER}.github.io"
+          else
+            BASE="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
+          fi
+          curl -fsSL --max-time 20 "${BASE}/data/snapshot.json" -o prev_published_snapshot.json || true
+
       - name: Fetch public data & build static bundle
         run: python scripts/build_snapshot.py
+        env:
+          PREV_SNAPSHOT_FILE: prev_published_snapshot.json
         env:
           PYTHONUTF8: "1"
 
