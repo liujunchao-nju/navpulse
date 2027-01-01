@@ -1436,6 +1436,54 @@
 
       /* ---------- 生命周期 ---------- */
       var _autoTimer = null;
+      // 安全导入包链接：数据放在 URL # 片段（不随 HTTP 请求发给服务器），导入后立刻从地址栏抹掉，支持一键撤销
+      async function maybeImportPackFromHash() {
+        try {
+          var m = (location.hash || "").match(/(?:^#|[#?&])np_pack=([A-Za-z0-9_-]+)/);
+          if (!m) return;
+          var b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+          while (b64.length % 4) b64 += "=";
+          var bin = atob(b64);
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          // 立即从地址栏移除导入串，避免外泄或误分享
+          try { history.replaceState(null, "", location.pathname + location.search + "#/overview"); } catch (e) {}
+          if (Api.mode !== "live" && typeof DecompressionStream !== "undefined") {
+            var prevRaw = null;
+            try { prevRaw = localStorage.getItem("navpulse_local_v1"); } catch (e) {}
+            var payloadBytes = bytes;
+            if (bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+              var ds = new DecompressionStream("gzip");
+              var stream = new Response(bytes).body.pipeThrough(ds);
+              var buf = await new Response(stream).arrayBuffer();
+              payloadBytes = new Uint8Array(buf);
+            }
+            var text = new TextDecoder("utf-8").decode(payloadBytes);
+            var pack = JSON.parse(text);
+            if (!pack || !pack.local || !Array.isArray(pack.local.transactions)) throw new Error("导入包格式不完整");
+            await Api.importBackup(pack);
+            await loadAll(true);
+            view.value = "overview";
+            try { history.replaceState(null, "", location.pathname + location.search + "#/overview"); } catch (e2) {}
+            var cnt = (pack.local.transactions || []).filter(function (x) { return x.status === "confirmed"; }).length;
+            var tm = (ov.value && ov.value.totals) || {};
+            pushToast("ok", "已导入 " + cnt + " 笔持仓记录（总市值 ¥" + money(tm.confirmed_market_value || 0) + "），已存入当前浏览器", {
+              life: 10000,
+              actionLabel: "撤销导入",
+              onAction: function () {
+                try {
+                  if (prevRaw !== null) localStorage.setItem("navpulse_local_v1", prevRaw);
+                  else localStorage.removeItem("navpulse_local_v1");
+                } catch (e3) {}
+                location.reload();
+              },
+            });
+          }
+        } catch (e) {
+          pushToast("error", "导入包解析失败：" + (e.message || String(e)) + "（你的原有账本未被改动）", { life: 6500 });
+        }
+      }
+
       onMounted(async function () {
         applyTheme();
         try { await Api.init(); mode.value = Api.mode; } catch (e) { bootError.value = e.message || String(e); return; }
@@ -1452,6 +1500,7 @@
           // 静态模式打开页面时自动本地跑一次规则（不打断，只入消息中心）
           if (Api.mode !== "live") { try { await Api.evaluateRules(); await loadAll(true); } catch (e) {} }
           ready.value = true;
+          await maybeImportPackFromHash();
           _autoTimer = setInterval(function () {
             if (Api.mode === "live" && document.visibilityState === "visible" && !modal.type && !syncing.value) loadAll(true);
           }, 90000);
