@@ -325,18 +325,52 @@ def sync_icbc_product(db: Session, share_code: str, pages: int = 2, channel_org:
                       name_hint: str = "", manager_org: str = "", watch: bool = True,
                       tenant_id: int = DEFAULT_TENANT_ID) -> dict:
     t0 = time.perf_counter()
+    raw_input_code = re.sub(r"\s+", "", share_code or "").upper()
+    canonical_code = share_code.strip()
+    resolved_manager = manager_org or ""
+    resolved_name = name_hint or ""
+    alias_list: list[str] = []
     try:
-        data = icbc.fetch_nav_series(share_code, pages=pages, manager_org=manager_org, name_hint=name_hint)
+        matches = icbc.search_products(canonical_code, limit=5)
+        exact = next((m for m in matches if m["prod_id"].upper() == canonical_code.upper()), None)
+        picked = exact or (matches[0] if matches else None)
+        if picked:
+            canonical_code = picked["prod_id"]
+            if not resolved_manager:
+                resolved_manager = picked.get("manager_org") or ""
+            if not resolved_name:
+                resolved_name = picked.get("prod_name") or ""
+        if canonical_code.upper() != raw_input_code and raw_input_code:
+            alias_list.append(raw_input_code)
+    except Exception:
+        # 目录检索异常时仍按原代码尝试拉净值
+        pass
+
+    try:
+        data = icbc.fetch_nav_series(canonical_code, pages=pages, manager_org=resolved_manager, name_hint=resolved_name)
     except Exception as exc:
         _log(db, "icbc", "nav_series", "error", t0, 0, "", str(exc), None, tenant_id)
         raise
-    name = name_hint or data.get("name") or share_code
+
+    canonical_code_final = data["product_code"]
+    if canonical_code_final.upper() != canonical_code.upper() and canonical_code not in alias_list:
+        alias_list.append(canonical_code)
+    name = resolved_name or (data.get("name") if data.get("name") != canonical_code_final else "") or canonical_code_final
+
+    existing_same = db.scalar(select(lg.Instrument).where(
+        lg.Instrument.tenant_id == tenant_id, lg.Instrument.provider == "icbc",
+        lg.Instrument.share_code == canonical_code_final,
+    ))
+    prev_aliases = (lg.safe_json(existing_same.meta_json).get("search_aliases") or []) if existing_same else []
+    merged_aliases = list(dict.fromkeys(list(prev_aliases) + [a for a in alias_list if a]))
+
     inst = lg.upsert_instrument(db, {
-        "asset_type": "bank_wealth", "name": name, "manager_org": data.get("manager_org") or manager_org or "工银理财有限责任公司",
-        "channel_org": channel_org or "工商银行", "share_code": data["product_code"], "provider": "icbc",
+        "asset_type": "bank_wealth", "name": name, "manager_org": data.get("manager_org") or resolved_manager or "工银理财有限责任公司",
+        "channel_org": channel_org or "工商银行", "share_code": canonical_code_final, "provider": "icbc",
         "unit_kind": data["unit_kind"], "term_text": _term_from_name(name), "external_id": "",
         "currency": data.get("currency") or "CNY", "watchlisted": watch,
-        "meta": {"detail_url": data.get("detail_url"), "unit_kind": data["unit_kind"], "table_type": data.get("table_type"), "income_disclosed": True},
+        "meta": {"detail_url": data.get("detail_url"), "unit_kind": data["unit_kind"], "table_type": data.get("table_type"),
+                 "income_disclosed": True, "search_aliases": merged_aliases},
     }, tenant_id)
     inst.unit_kind = data["unit_kind"]
     db.commit()
@@ -349,7 +383,8 @@ def sync_icbc_product(db: Session, share_code: str, pages: int = 2, channel_org:
          f"工行门户 {data['unit_kind']}（tableType={data.get('table_type')}）同步 {n} 条，自动确认 {auto_n} 笔", inst.id, tenant_id)
     return {"ok": True, "instrument_id": inst.id, "db_id": inst.id, "provider_key": inst.provider_key,
             "product_code": data["product_code"], "reg_code": inst.reg_code or "", "name": inst.name,
-            "manager_org": inst.manager_org, "unit_kind": data["unit_kind"], "records": n, "as_of": as_of, "auto_confirmed": auto_n}
+            "manager_org": inst.manager_org, "unit_kind": data["unit_kind"], "records": n, "as_of": as_of, "auto_confirmed": auto_n,
+            "display_alias": alias_list[0] if alias_list else ""}
 
 
 def sync_icbc_batch(db: Session, share_codes: list[str], pages: int = 2, tenant_id: int = DEFAULT_TENANT_ID, watch: bool = True, channel_org: str = "工商银行") -> dict:
@@ -593,6 +628,7 @@ def build_public_snapshot(db: Session, include_catalog_limit: int = 0) -> tuple[
         d["income_disclosed"] = meta.get("income_disclosed", True)
         d["extra_metrics"] = meta.get("extra_metrics") or {}
         d["detail_url"] = meta.get("detail_url") or (f"https://fund.eastmoney.com/{inst.fund_code}.html" if inst.fund_code else "")
+        d["search_aliases"] = meta.get("search_aliases") or []
         # 目录/选品列表轻量展示所需的近期万份收益摘要（仅 income 型附带最近 7 条序列给对比/抽屉，减少二次请求）
         if inst.unit_kind == "income" and inst.provider in ("icbc", "cmb", "ccb", "bocwm"):
             d["recent_income_tail"] = series[-7:]
@@ -685,5 +721,6 @@ def build_compare_bundles(db: Session, keys: list[str], tenant_id: int = DEFAULT
         d["income_disclosed"] = meta.get("income_disclosed", True)
         d["extra_metrics"] = meta.get("extra_metrics") or {}
         d["detail_url"] = meta.get("detail_url") or (f"https://fund.eastmoney.com/{inst.fund_code}.html" if inst.fund_code else "")
+        d["search_aliases"] = meta.get("search_aliases") or []
         out.append(d)
     return out

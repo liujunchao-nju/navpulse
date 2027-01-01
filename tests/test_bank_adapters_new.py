@@ -142,24 +142,22 @@ def test_icbc_search_products_empty_keyword_no_request(monkeypatch: pytest.Monke
 def test_icbc_search_products_merges_dedupes_and_filters(monkeypatch: pytest.MonkeyPatch):
     calls: list[dict] = []
 
-    def fake_request(method, url, **kwargs):
-        calls.append({"method": method, "url": url, **kwargs})
-        st = kwargs["json_body"]["saleTarget"]
-        if st == 2:
-            rows = [
-                _icbc_product_row("23G2000E", sale_target="2", enro="GY"),
-                _icbc_product_row("OTHER001", sale_target="2", enro="ZY1"),
-            ]
-        else:
-            rows = [
-                _icbc_product_row("23G2000E", sale_target="3", enro="GY"),
-                _icbc_product_row("26G2347B", sale_target="3", enro="GY"),
-            ]
+    def fake_request(method, text_url, **kwargs):
+        calls.append({"method": method, "url": text_url, **kwargs})
+        rows = [
+            _icbc_product_row("23G2000E", sale_target="2", enro="GY"),
+            _icbc_product_row("OTHER001", sale_target="2", enro="ZY1"),
+            _icbc_product_row("23G2000E", sale_target="3", enro="GY"),
+            _icbc_product_row("26G2347B", sale_target="3", enro="GY"),
+        ]
         return json.dumps(_icbc_nav_page(rows)), {"http_status": 200}
 
     monkeypatch.setattr(icbc_wealth, "request_text", fake_request)
+    icbc_wealth._SEARCH_CACHE.clear()
     out = icbc_wealth.search_products(" 26G2347B ", limit=10)
-    assert len(calls) == 2
+    # 单次合并 saleTarget=1..7 请求即可拿全，降低限流等待
+    assert len(calls) == 1
+    assert calls[0]["json_body"]["saleTarget"] == "1,2,3,4,5,6,7"
     assert all(c["min_interval"] == 3.0 and c["retries"] == 1 for c in calls)
     assert out[0]["prod_id"] == "26G2347B"
     # (23G2000E, "2") 与 (23G2000E, "3") 属不同份额 sale_target，均保留；完全同键才合并

@@ -27,6 +27,9 @@ PUBLIC_ICBC_CODES = [
     "DZZQ1901",  # 工银天天鑫添益短债（单位净值）
     "23G2000E",  # 工银天天鑫添益低波红利固收（单位净值）
     "18G0101J",  # 工银添利宝现金管理
+    # 工行渠道常见在售代表（含代销招银、中银；公开代码仅作产品净值观察，不含任何个人持仓金额）
+    # 工行渠道常见在售代表（含代销招银、中银；公开代码仅作产品净值观察，不含任何个人持仓金额）
+    "21GS2637", "21GS2638", "120034GH", "132091N", "WFDY1D1A",
 ]
 PUBLIC_CMB_CODES = [
     "7007",      # 招银朝招金 7007（万份收益）
@@ -268,6 +271,10 @@ def main() -> int:
         except Exception:
             prev = None
     payload = merge_fallback(payload, prev)
+    for _it in payload.get("instruments", []):
+        if _it.get("provider") == "icbc" and _it.get("share_code") == "WFDY1D1A":
+            _it["search_aliases"] = sorted(set(list(_it.get("search_aliases") or []) + ["WFDY1D1A01"]))
+            _it.setdefault("meta", {})["search_aliases"] = _it["search_aliases"]
 
     prev_pool_file = Path(os.environ["PREV_CCB_POOL_FILE"]) if os.environ.get("PREV_CCB_POOL_FILE") else (ROOT / "frontend" / "data" / "ccb_pool.json")
     prev_pool = json.loads(prev_pool_file.read_text(encoding="utf-8")) if prev_pool_file.exists() else None

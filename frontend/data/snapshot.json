@@ -2,7 +2,7 @@
   "schema_version": 1,
   "mode": "snapshot",
   "product_name": "份额观测台 · NavPulse",
-  "generated_at": "2027-01-01 13:58:27",
+  "generated_at": "2027-01-01 15:14:11",
   "generated_tz": "Asia/Shanghai (UTC+8)",
   "notice": "公共快照仅含公开行情/净值/万份收益。你在本页录入的持仓与提醒规则只保存在当前浏览器 localStorage，不会上传到服务器。",
   "instruments": [
@@ -29,7 +29,7 @@
       "meta": {
         "sy_type": "每万份收益"
       },
-      "updated_at": "2027-01-01 13:55:29",
+      "updated_at": "2027-01-01 15:10:24",
       "uid": "fund:000198",
       "metrics": {
         "as_of": "2026-12-31",
@@ -153,7 +153,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://fund.eastmoney.com/000198.html"
+      "detail_url": "https://fund.eastmoney.com/000198.html",
+      "search_aliases": []
     },
     {
       "id": "fund:110022",
@@ -283,7 +284,7 @@
         ],
         "top10_quarter": "2026年3季度股票投资明细"
       },
-      "updated_at": "2027-01-01 13:55:30",
+      "updated_at": "2027-01-01 15:10:25",
       "uid": "fund:110022",
       "metrics": {
         "as_of": "2026-12-31",
@@ -491,7 +492,8 @@
       },
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://fund.eastmoney.com/110022.html"
+      "detail_url": "https://fund.eastmoney.com/110022.html",
+      "search_aliases": []
     },
     {
       "id": "bocwm:LXTT54A",
@@ -517,7 +519,7 @@
         "detail_url": "",
         "unit_kind": "income"
       },
-      "updated_at": "2027-01-01 13:55:30",
+      "updated_at": "2027-01-01 15:10:25",
       "uid": "bocwm:LXTT54A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -591,6 +593,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-23",
@@ -653,7 +656,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:31",
+      "updated_at": "2027-01-01 15:10:26",
       "uid": "bocwm:WFGPJAY7DCYQA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -712,7 +715,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "bocwm:WFGPJAY14DCYQA",
@@ -738,7 +742,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:32",
+      "updated_at": "2027-01-01 15:10:27",
       "uid": "bocwm:WFGPJAY14DCYQA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -797,7 +801,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "bocwm:WFCZRK02A",
@@ -823,7 +828,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:34",
+      "updated_at": "2027-01-01 15:10:29",
       "uid": "bocwm:WFCZRK02A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -882,7 +887,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "bocwm:CYQESGYX14DA",
@@ -908,7 +914,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:35",
+      "updated_at": "2027-01-01 15:10:30",
       "uid": "bocwm:CYQESGYX14DA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -967,7 +973,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "bocwm:CYQWFXYJX30D06A",
@@ -993,7 +1000,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:36",
+      "updated_at": "2027-01-01 15:10:31",
       "uid": "bocwm:CYQWFXYJX30D06A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1052,7 +1059,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "bocwm:CYQWFCZ90D02A",
@@ -1078,7 +1086,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:37",
+      "updated_at": "2027-01-01 15:10:32",
       "uid": "bocwm:CYQWFCZ90D02A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1137,7 +1145,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "bocwm:CYQESGYX90DA",
@@ -1163,7 +1172,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:55:38",
+      "updated_at": "2027-01-01 15:10:33",
       "uid": "bocwm:CYQESGYX90DA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1222,7 +1231,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "icbc:20G2901B",
@@ -1248,9 +1258,10 @@
         "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=20G2901B",
         "unit_kind": "income",
         "table_type": "0",
-        "income_disclosed": true
+        "income_disclosed": true,
+        "search_aliases": []
       },
-      "updated_at": "2027-01-01 13:55:39",
+      "updated_at": "2027-01-01 15:10:37",
       "uid": "icbc:20G2901B",
       "metrics": {
         "as_of": "2026-12-30",
@@ -1375,6 +1386,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=20G2901B",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -1437,9 +1449,10 @@
         "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=DZZQ1901",
         "unit_kind": "nav",
         "table_type": "4",
-        "income_disclosed": true
+        "income_disclosed": true,
+        "search_aliases": []
       },
-      "updated_at": "2027-01-01 13:55:42",
+      "updated_at": "2027-01-01 15:10:44",
       "uid": "icbc:DZZQ1901",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1540,7 +1553,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=DZZQ1901"
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=DZZQ1901",
+      "search_aliases": []
     },
     {
       "id": "icbc:23G2000E",
@@ -1566,9 +1580,10 @@
         "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=23G2000E",
         "unit_kind": "nav",
         "table_type": "4",
-        "income_disclosed": true
+        "income_disclosed": true,
+        "search_aliases": []
       },
-      "updated_at": "2027-01-01 13:55:45",
+      "updated_at": "2027-01-01 15:10:51",
       "uid": "icbc:23G2000E",
       "metrics": {
         "as_of": "2026-12-30",
@@ -1667,7 +1682,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=23G2000E"
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=23G2000E",
+      "search_aliases": []
     },
     {
       "id": "icbc:18G0101J",
@@ -1693,9 +1709,10 @@
         "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=18G0101J",
         "unit_kind": "income",
         "table_type": "0",
-        "income_disclosed": true
+        "income_disclosed": true,
+        "search_aliases": []
       },
-      "updated_at": "2027-01-01 13:55:48",
+      "updated_at": "2027-01-01 15:10:58",
       "uid": "icbc:18G0101J",
       "metrics": {
         "as_of": "2026-12-30",
@@ -1820,6 +1837,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=18G0101J",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -1859,6 +1877,651 @@
       ]
     },
     {
+      "id": "icbc:21GS2637",
+      "provider_key": "icbc:21GS2637",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "工银理财·天天鑫添益固定收益类开放式理财产品（21GS2637）",
+      "manager_org": "工银理财有限责任公司",
+      "channel_org": "工商银行",
+      "share_code": "21GS2637",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "icbc",
+      "unit_kind": "nav",
+      "term_text": "每日开放",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=21GS2637",
+        "unit_kind": "nav",
+        "table_type": "4",
+        "income_disclosed": true,
+        "search_aliases": []
+      },
+      "updated_at": "2027-01-01 15:11:05",
+      "uid": "icbc:21GS2637",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "unit_nav": 1.1113,
+        "nav_change_pct": 0.018,
+        "chg_7d_pct": 0.045,
+        "ann_7d_simple_pct": 3.2859,
+        "drawdown_60d_pct": -0.0989
+      },
+      "series": [
+        {
+          "date": "2026-12-03",
+          "unit_nav": 1.1105
+        },
+        {
+          "date": "2026-12-04",
+          "unit_nav": 1.1105
+        },
+        {
+          "date": "2026-12-07",
+          "unit_nav": 1.1108
+        },
+        {
+          "date": "2026-12-08",
+          "unit_nav": 1.111
+        },
+        {
+          "date": "2026-12-09",
+          "unit_nav": 1.1111
+        },
+        {
+          "date": "2026-12-10",
+          "unit_nav": 1.1113
+        },
+        {
+          "date": "2026-12-11",
+          "unit_nav": 1.1114
+        },
+        {
+          "date": "2026-12-14",
+          "unit_nav": 1.1116
+        },
+        {
+          "date": "2026-12-15",
+          "unit_nav": 1.1117
+        },
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.1115
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.1113
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.1107
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.1106
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.1107
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.1108
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.1109
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.1108
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.111
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.1111
+        },
+        {
+          "date": "2026-12-30",
+          "unit_nav": 1.1113
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=21GS2637",
+      "search_aliases": []
+    },
+    {
+      "id": "icbc:21GS2638",
+      "provider_key": "icbc:21GS2638",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "工银理财·鑫添益7天持盈固定收益类开放式理财产品",
+      "manager_org": "工银理财有限责任公司",
+      "channel_org": "工商银行",
+      "share_code": "21GS2638",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "icbc",
+      "unit_kind": "nav",
+      "term_text": "7天",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=21GS2638",
+        "unit_kind": "nav",
+        "table_type": "1",
+        "income_disclosed": true,
+        "search_aliases": []
+      },
+      "updated_at": "2027-01-01 15:11:11",
+      "uid": "icbc:21GS2638",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "unit_nav": 1.1118,
+        "nav_change_pct": 0.017992,
+        "chg_7d_pct": 0.054,
+        "ann_7d_simple_pct": 3.9417,
+        "drawdown_60d_pct": -0.1438
+      },
+      "series": [
+        {
+          "date": "2026-12-03",
+          "unit_nav": 1.1106
+        },
+        {
+          "date": "2026-12-04",
+          "unit_nav": 1.1105
+        },
+        {
+          "date": "2026-12-07",
+          "unit_nav": 1.1111
+        },
+        {
+          "date": "2026-12-08",
+          "unit_nav": 1.1114
+        },
+        {
+          "date": "2026-12-09",
+          "unit_nav": 1.1115
+        },
+        {
+          "date": "2026-12-10",
+          "unit_nav": 1.1117
+        },
+        {
+          "date": "2026-12-11",
+          "unit_nav": 1.1119
+        },
+        {
+          "date": "2026-12-14",
+          "unit_nav": 1.1121
+        },
+        {
+          "date": "2026-12-15",
+          "unit_nav": 1.1123
+        },
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.112
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.1117
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.1108
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.1107
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.111
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.1113
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.1114
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.1112
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.1114
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.1116
+        },
+        {
+          "date": "2026-12-30",
+          "unit_nav": 1.1118
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=21GS2638",
+      "search_aliases": []
+    },
+    {
+      "id": "icbc:120034GH",
+      "provider_key": "icbc:120034GH",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "招银理财招睿添金日开4号固定收益类理财计划",
+      "manager_org": "招银理财有限责任公司",
+      "channel_org": "工商银行",
+      "share_code": "120034GH",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "icbc",
+      "unit_kind": "nav",
+      "term_text": "每日开放",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=120034GH",
+        "unit_kind": "nav",
+        "table_type": "3",
+        "income_disclosed": true,
+        "search_aliases": []
+      },
+      "updated_at": "2027-01-01 15:11:18",
+      "uid": "icbc:120034GH",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "unit_nav": 1.0153,
+        "nav_change_pct": 0.0,
+        "chg_7d_pct": 0.0197,
+        "ann_7d_simple_pct": 1.4383,
+        "drawdown_60d_pct": -0.0099
+      },
+      "series": [
+        {
+          "date": "2026-12-03",
+          "unit_nav": 1.0147
+        },
+        {
+          "date": "2026-12-04",
+          "unit_nav": 1.0147
+        },
+        {
+          "date": "2026-12-07",
+          "unit_nav": 1.0148
+        },
+        {
+          "date": "2026-12-08",
+          "unit_nav": 1.0149
+        },
+        {
+          "date": "2026-12-09",
+          "unit_nav": 1.0149
+        },
+        {
+          "date": "2026-12-10",
+          "unit_nav": 1.0149
+        },
+        {
+          "date": "2026-12-11",
+          "unit_nav": 1.015
+        },
+        {
+          "date": "2026-12-14",
+          "unit_nav": 1.015
+        },
+        {
+          "date": "2026-12-15",
+          "unit_nav": 1.0151
+        },
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.0151
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.015
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.015
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.015
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.015
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.0151
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.0151
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.0151
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.0152
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.0153
+        },
+        {
+          "date": "2026-12-30",
+          "unit_nav": 1.0153
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=120034GH",
+      "search_aliases": []
+    },
+    {
+      "id": "icbc:132091N",
+      "provider_key": "icbc:132091N",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "招银理财招睿添利日开16号固定收益类理财计划",
+      "manager_org": "招银理财有限责任公司",
+      "channel_org": "工商银行",
+      "share_code": "132091N",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "icbc",
+      "unit_kind": "nav",
+      "term_text": "每日开放",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=132091N",
+        "unit_kind": "nav",
+        "table_type": "3",
+        "income_disclosed": true,
+        "search_aliases": []
+      },
+      "updated_at": "2027-01-01 15:11:25",
+      "uid": "icbc:132091N",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "unit_nav": 1.0283,
+        "nav_change_pct": 0.0,
+        "chg_7d_pct": 0.0097,
+        "ann_7d_simple_pct": 0.71,
+        "drawdown_60d_pct": 0.0
+      },
+      "series": [
+        {
+          "date": "2026-12-03",
+          "unit_nav": 1.0278
+        },
+        {
+          "date": "2026-12-04",
+          "unit_nav": 1.0278
+        },
+        {
+          "date": "2026-12-07",
+          "unit_nav": 1.0279
+        },
+        {
+          "date": "2026-12-08",
+          "unit_nav": 1.028
+        },
+        {
+          "date": "2026-12-09",
+          "unit_nav": 1.028
+        },
+        {
+          "date": "2026-12-10",
+          "unit_nav": 1.028
+        },
+        {
+          "date": "2026-12-11",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-14",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-15",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.0281
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.0282
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.0282
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.0283
+        },
+        {
+          "date": "2026-12-30",
+          "unit_nav": 1.0283
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=132091N",
+      "search_aliases": []
+    },
+    {
+      "id": "icbc:WFDY1D1A",
+      "provider_key": "icbc:WFDY1D1A",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "中银理财-稳富固收增强全球多元策略日开01",
+      "manager_org": "中银理财有限责任公司",
+      "channel_org": "工商银行",
+      "share_code": "WFDY1D1A",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "",
+      "provider": "icbc",
+      "unit_kind": "nav",
+      "term_text": "每日开放",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=WFDY1D1A",
+        "unit_kind": "nav",
+        "table_type": "3",
+        "income_disclosed": true,
+        "search_aliases": []
+      },
+      "updated_at": "2027-01-01 15:11:31",
+      "uid": "icbc:WFDY1D1A",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "unit_nav": 1.010011,
+        "nav_change_pct": -0.009702,
+        "chg_7d_pct": -0.0048,
+        "ann_7d_simple_pct": -0.3469,
+        "drawdown_60d_pct": -0.1516
+      },
+      "series": [
+        {
+          "date": "2026-12-03",
+          "unit_nav": 1.010773
+        },
+        {
+          "date": "2026-12-04",
+          "unit_nav": 1.010917
+        },
+        {
+          "date": "2026-12-07",
+          "unit_nav": 1.011139
+        },
+        {
+          "date": "2026-12-08",
+          "unit_nav": 1.011334
+        },
+        {
+          "date": "2026-12-09",
+          "unit_nav": 1.011407
+        },
+        {
+          "date": "2026-12-10",
+          "unit_nav": 1.011402
+        },
+        {
+          "date": "2026-12-11",
+          "unit_nav": 1.011446
+        },
+        {
+          "date": "2026-12-14",
+          "unit_nav": 1.011447
+        },
+        {
+          "date": "2026-12-15",
+          "unit_nav": 1.011306
+        },
+        {
+          "date": "2026-12-16",
+          "unit_nav": 1.011126
+        },
+        {
+          "date": "2026-12-17",
+          "unit_nav": 1.010819
+        },
+        {
+          "date": "2026-12-18",
+          "unit_nav": 1.010365
+        },
+        {
+          "date": "2026-12-21",
+          "unit_nav": 1.010124
+        },
+        {
+          "date": "2026-12-22",
+          "unit_nav": 1.009914
+        },
+        {
+          "date": "2026-12-23",
+          "unit_nav": 1.009982
+        },
+        {
+          "date": "2026-12-24",
+          "unit_nav": 1.010014
+        },
+        {
+          "date": "2026-12-25",
+          "unit_nav": 1.010059
+        },
+        {
+          "date": "2026-12-28",
+          "unit_nav": 1.010107
+        },
+        {
+          "date": "2026-12-29",
+          "unit_nav": 1.010109
+        },
+        {
+          "date": "2026-12-30",
+          "unit_nav": 1.010011
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://www.icbc.com.cn/webpage/finance/disclosure/detail/net-value/?prodId=WFDY1D1A",
+      "search_aliases": []
+    },
+    {
       "id": "cmb:7007",
       "provider_key": "cmb:7007",
       "asset_type": "bank_wealth",
@@ -1890,7 +2553,7 @@
         "full_name": "招银理财招赢朝招金多元稳健型现金管理类理财计划",
         "income_placeholder_skipped": 0
       },
-      "updated_at": "2027-01-01 13:55:54",
+      "updated_at": "2027-01-01 15:11:37",
       "uid": "cmb:7007",
       "metrics": {
         "as_of": "2026-12-30",
@@ -2019,6 +2682,7 @@
         "zprf1ye": "1.28%"
       },
       "detail_url": "https://cfweb.paas.cmbchina.com/personal/saproductdetail?type=prodvalue&saaCod=Y07&funCod=7007",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -2085,7 +2749,7 @@
         "full_name": "招银理财招睿金鼎十八月定开1号固定收益类理财计划",
         "income_placeholder_skipped": 0
       },
-      "updated_at": "2027-01-01 13:55:56",
+      "updated_at": "2027-01-01 15:11:40",
       "uid": "cmb:107601A",
       "metrics": {
         "as_of": "2026-12-23",
@@ -2184,7 +2848,8 @@
       "own_top10_estimate": null,
       "income_disclosed": false,
       "extra_metrics": {},
-      "detail_url": "https://cfweb.paas.cmbchina.com/personal/saproductdetail?type=prodvalue&saaCod=D07&funCod=107601A"
+      "detail_url": "https://cfweb.paas.cmbchina.com/personal/saproductdetail?type=prodvalue&saaCod=D07&funCod=107601A",
+      "search_aliases": []
     },
     {
       "id": "cmb:107388A",
@@ -2214,7 +2879,7 @@
         "full_name": "招银理财招睿添利180天持有期1号固定收益类理财计划",
         "income_placeholder_skipped": 0
       },
-      "updated_at": "2027-01-01 13:55:59",
+      "updated_at": "2027-01-01 15:11:42",
       "uid": "cmb:107388A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -2315,7 +2980,8 @@
       "own_top10_estimate": null,
       "income_disclosed": false,
       "extra_metrics": {},
-      "detail_url": "https://cfweb.paas.cmbchina.com/personal/saproductdetail?type=prodvalue&saaCod=D07&funCod=107388A"
+      "detail_url": "https://cfweb.paas.cmbchina.com/personal/saproductdetail?type=prodvalue&saaCod=D07&funCod=107388A",
+      "search_aliases": []
     },
     {
       "id": "ccb:JXFXZDCY30D070302",
@@ -2346,7 +3012,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:57:31",
+      "updated_at": "2027-01-01 15:13:15",
       "uid": "ccb:JXFXZDCY30D070302",
       "metrics": {
         "as_of": "2026-12-30",
@@ -2727,7 +3393,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXFXZDCY30D070302"
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXFXZDCY30D070302",
+      "search_aliases": []
     },
     {
       "id": "ccb:2501XO042A0000000",
@@ -2758,7 +3425,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:57:42",
+      "updated_at": "2027-01-01 15:13:26",
       "uid": "ccb:2501XO042A0000000",
       "metrics": {
         "as_of": "2026-12-30",
@@ -3233,6 +3900,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=2501XO042A0000000",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -3300,7 +3968,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:57:53",
+      "updated_at": "2027-01-01 15:13:37",
       "uid": "ccb:JX2018KF01000LB01",
       "metrics": {
         "as_of": "2026-12-30",
@@ -3775,6 +4443,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JX2018KF01000LB01",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -3842,7 +4511,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:58:04",
+      "updated_at": "2027-01-01 15:13:48",
       "uid": "ccb:JXJXBGS2023060205",
       "metrics": {
         "as_of": "2026-12-30",
@@ -4317,6 +4986,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXJXBGS2023060205",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -4384,7 +5054,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:58:13",
+      "updated_at": "2027-01-01 15:13:57",
       "uid": "ccb:JXJXBGS2026031283",
       "metrics": {
         "as_of": "2026-12-30",
@@ -4441,6 +5111,7 @@
       "income_disclosed": true,
       "extra_metrics": {},
       "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXJXBGS2026031283",
+      "search_aliases": [],
       "recent_income_tail": [
         {
           "date": "2026-12-24",
@@ -4508,7 +5179,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:58:20",
+      "updated_at": "2027-01-01 15:14:03",
       "uid": "ccb:JXHZRSJSGS072602A",
       "metrics": {
         "as_of": "2026-12-31",
@@ -4889,7 +5560,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHZRSJSGS072602A"
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHZRSJSGS072602A",
+      "search_aliases": []
     },
     {
       "id": "ccb:JXHYARWL24071701A",
@@ -4920,7 +5592,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:58:26",
+      "updated_at": "2027-01-01 15:14:10",
       "uid": "ccb:JXHYARWL24071701A",
       "metrics": {
         "as_of": "2026-12-31",
@@ -5301,7 +5973,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHYARWL24071701A"
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHYARWL24071701A",
+      "search_aliases": []
     },
     {
       "id": "tencent:sh510300",
@@ -5324,7 +5997,7 @@
       "currency": "CNY",
       "watchlisted": true,
       "meta": {},
-      "updated_at": "2027-01-01 13:58:26",
+      "updated_at": "2027-01-01 15:14:10",
       "uid": "tencent:sh510300",
       "metrics": {
         "as_of": "2026-12-31",
@@ -5705,7 +6378,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     },
     {
       "id": "tencent:sh588000",
@@ -5728,7 +6402,7 @@
       "currency": "CNY",
       "watchlisted": true,
       "meta": {},
-      "updated_at": "2027-01-01 13:58:26",
+      "updated_at": "2027-01-01 15:14:10",
       "uid": "tencent:sh588000",
       "metrics": {
         "as_of": "2026-12-31",
@@ -6109,7 +6783,8 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": ""
+      "detail_url": "",
+      "search_aliases": []
     }
   ],
   "public_quotas": [],
@@ -6117,61 +6792,61 @@
     {
       "provider": "tencent",
       "status": "ok",
-      "latency_ms": 145,
+      "latency_ms": 179,
       "records_count": 9,
       "source_as_of": "2026-12-31 16:15:00",
-      "checked_at": "2027-01-01 13:58:27",
+      "checked_at": "2027-01-01 15:14:11",
       "message": ""
     },
     {
       "provider": "ccb",
       "status": "ok",
-      "latency_ms": 6547,
+      "latency_ms": 6381,
       "records_count": 752,
       "source_as_of": "2026-12-31",
-      "checked_at": "2027-01-01 13:58:26",
+      "checked_at": "2027-01-01 15:14:10",
       "message": "建行公开渠道 nav（SubTp=05）同步 752 条，自动确认 0 笔"
     },
     {
       "provider": "cmb",
       "status": "ok",
-      "latency_ms": 2400,
+      "latency_ms": 2429,
       "records_count": 20,
       "source_as_of": "2026-12-29",
-      "checked_at": "2027-01-01 13:55:59",
+      "checked_at": "2027-01-01 15:11:42",
       "message": "招行公开平台 nav 同步 20 条，自动确认 0 笔"
     },
     {
       "provider": "icbc",
       "status": "ok",
-      "latency_ms": 2998,
+      "latency_ms": 5988,
       "records_count": 20,
       "source_as_of": "2026-12-30",
-      "checked_at": "2027-01-01 13:55:48",
-      "message": "工行门户 income（tableType=0）同步 20 条，自动确认 0 笔"
+      "checked_at": "2027-01-01 15:11:31",
+      "message": "工行门户 nav（tableType=3）同步 20 条，自动确认 0 笔"
     },
     {
       "provider": "bocwm",
       "status": "ok",
-      "latency_ms": 1190,
+      "latency_ms": 1120,
       "records_count": 10,
       "source_as_of": "2026-12-29",
-      "checked_at": "2027-01-01 13:55:38",
+      "checked_at": "2027-01-01 15:10:33",
       "message": "nav 同步 10 条，自动确认 0 笔"
     },
     {
       "provider": "eastmoney",
       "status": "ok",
-      "latency_ms": 1081,
+      "latency_ms": 885,
       "records_count": 20,
       "source_as_of": "2026-12-31",
-      "checked_at": "2027-01-01 13:55:30",
+      "checked_at": "2027-01-01 15:10:25",
       "message": "SYType=，自动确认 0 笔，重仓覆盖率 100.0%"
     }
   ],
   "disclaimer": "数据来自公开披露与公开行情接口，可能存在披露滞后、估算误差或接口变动。仅供参考，不构成投资建议。",
   "repo_rates": {
-    "as_of": "2027-01-01 13:58:27",
+    "as_of": "2027-01-01 15:14:11",
     "source": "腾讯证券公开行情（收盘后显示最近收盘）",
     "items": [
       {
@@ -6294,7 +6969,7 @@
       "fail": 0
     },
     "icbc": {
-      "ok": 4,
+      "ok": 9,
       "fail": 0
     },
     "cmb": {

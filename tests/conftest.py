@@ -13,6 +13,12 @@ os.environ["NAVPULSE_DATA_DIR"] = str(_TMP_DATA)
 os.environ["NAVPULSE_DATABASE_URL"] = f"sqlite:///{(_TMP_DATA / 'test.db').as_posix()}"
 os.environ["NAVPULSE_ENABLE_SCHEDULER"] = "0"
 
+# 保证任意测试文件子集单独运行时也已建表（不依赖 TestClient lifespan）
+from app.db import Base, engine  # noqa: E402
+import app.models  # noqa: E402,F401
+
+Base.metadata.create_all(bind=engine)
+
 
 def clean_all_tables(db):
     from sqlalchemy import text

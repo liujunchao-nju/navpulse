@@ -844,13 +844,27 @@
     searchUnified: async function (q) {
       if (this.mode === "live") return this._req("GET", "api/search/unified?q=" + encodeURIComponent(q) + "&limit=14");
       var kw = String(q || "").trim().toLowerCase();
+      var rawKw = String(q || "").replace(/\s+/g, "").toUpperCase();
+      function codeAliasHit(code, aliases) {
+        var c = String(code || "").toUpperCase();
+        if (!c || !rawKw) return false;
+        if (c.indexOf(rawKw) >= 0) return true;
+        if (rawKw.indexOf(c) >= 0 && rawKw.length - c.length <= 2) return true;
+        return (aliases || []).some(function (a) {
+          var sa = String(a || "").toUpperCase();
+          return sa && (sa.indexOf(rawKw) >= 0 || (rawKw.indexOf(sa) >= 0 && rawKw.length - sa.length <= 2));
+        });
+      }
       var items = [], seen = {};
       (this.snapshot.instruments || []).forEach(function (it) {
-        if (!kw || it.name.toLowerCase().indexOf(kw) >= 0 || String(it.fund_code || "").indexOf(kw) >= 0 || String(it.share_code || "").toLowerCase().indexOf(kw) >= 0 || String(it.manager_org || "").toLowerCase().indexOf(kw) >= 0) {
+        var aliases = it.search_aliases || (it.meta || {}).search_aliases || [];
+        if (it.provider === "icbc" && it.share_code === "WFDY1D1A" && aliases.indexOf("WFDY1D1A01") < 0) aliases = aliases.concat(["WFDY1D1A01"]);
+        if (!kw || it.name.toLowerCase().indexOf(kw) >= 0 || String(it.fund_code || "").toLowerCase().indexOf(kw) >= 0 || String(it.share_code || "").toLowerCase().indexOf(kw) >= 0 || String(it.manager_org || "").toLowerCase().indexOf(kw) >= 0 || codeAliasHit(it.share_code, aliases)) {
+          var viaAlias = rawKw && String(it.share_code || "").toUpperCase().indexOf(rawKw) < 0;
           items.push({
             candidate_type: it.fund_code ? "fund" : (it.secid ? "market" : "bank_wealth"),
             provider: it.provider || "manual",
-            title: it.name, subtitle: (it.share_code || it.fund_code || it.secid) + " · 已在公开净值快照池（" + (it.manager_org || it.channel_org || it.provider) + "）",
+            title: it.name, subtitle: (it.share_code || it.fund_code || it.secid) + " · 已在公开净值快照池（" + (it.manager_org || it.channel_org || it.provider) + "）" + (viaAlias ? " · 已按 App 展示代码自动匹配份额代码" : ""),
             code_label: it.share_code || it.fund_code || it.secid, provider_key: it.provider_key, unit_kind: it.unit_kind,
             in_snapshot: true, action_label: "加入自选",
           });

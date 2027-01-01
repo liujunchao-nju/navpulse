@@ -88,6 +88,10 @@ def unified_search(db: Session, q: str, limit: int = 14, tenant_id: int = DEFAUL
         elif parsed.get("share_code_candidates"):
             kw = parsed["share_code_candidates"][0]
 
+    # 代码跨行折行粘贴（如 "WFDY1D1A\n01"）自动去空白合并识别
+    if any(ch.isspace() for ch in kw) and re.fullmatch(r"[A-Za-z0-9\s]+", kw) and len(re.sub(r"\s+", "", kw)) >= 5:
+        kw = re.sub(r"\s+", "", kw)
+
     skip_fund = is_exchange_etf_code(kw) or is_repo_code(kw)
     is_pure_6digit = bool(re.fullmatch(r"\d{6}", kw))
     # 纯 6 位数字极大概率是基金/ETF/招行份额，不触发慢速工行远程双池检索（工行代码含字母）
@@ -114,7 +118,7 @@ def unified_search(db: Session, q: str, limit: int = 14, tenant_id: int = DEFAUL
 
         for name, fut in futs.items():
             try:
-                results_by_source[name] = fut.result(timeout=9.0)
+                results_by_source[name] = fut.result(timeout=14.0 if name == "icbc" else 9.0)
             except Exception as exc:
                 errors.append(f"{name} 检索超时或暂不可用：{str(exc)[:60]}")
                 results_by_source[name] = []
@@ -185,10 +189,16 @@ def unified_search(db: Session, q: str, limit: int = 14, tenant_id: int = DEFAUL
         if key in seen_keys:
             continue
         seen_keys.add(key)
+        matched_from = ic.get("matched_from") or ""
+        mgr_short = ic.get("manager_short") or ic.get("manager_org") or "理财机构"
+        chan_tag = "工银理财" if ic.get("enro_frid") == "GY" else f"{mgr_short} · 工行渠道代销"
+        sub = f"份额代码 {sc} · {chan_tag}"
+        if matched_from:
+            sub += f"（已按你输入的 {matched_from} 自动匹配到份额代码 {sc}）"
         items.append({
             "candidate_type": "bank_wealth", "provider": "icbc", "title": ic.get("prod_name") or sc,
-            "subtitle": f"份额代码 {sc} · {ic.get('manager_short') or ic.get('manager_org') or '工银理财'}（销售对象组 {ic.get('sale_target')}）",
-            "code_label": sc, "share_code": sc, "sale_target": ic.get("sale_target"), "manager_org": ic.get("manager_org") or "",
+            "subtitle": sub, "code_label": sc, "share_code": sc, "sale_target": ic.get("sale_target"),
+            "manager_org": ic.get("manager_org") or "", "matched_from": matched_from,
             "source_tag": "工商银行信息披露平台", "action_label": "添加并同步净值",
         })
 
@@ -258,7 +268,8 @@ def quick_add(db: Session, q: str, channel_org: str = "", watchlisted: bool = Tr
                 return {"ok": True, "added": r, "message": f"已添加「{r.get('name')}」并同步至 {r.get('as_of')}"}
             if prov_part == "icbc":
                 r = sy.sync_icbc_product(db, code_part, pages=1, channel_org=channel_org or "工商银行", watch=watchlisted, tenant_id=tenant_id)
-                return {"ok": True, "added": r, "message": f"已添加工行产品「{r.get('name')}」并同步至 {r.get('as_of')}"}
+                extra = f"（已按你输入的 {r['display_alias']} 匹配份额代码 {r.get('product_code')}）" if r.get("display_alias") else ""
+                return {"ok": True, "added": r, "message": f"已添加「{r.get('name')}」{extra}，管理人 {r.get('manager_org')}，净值同步至 {r.get('as_of')}"}
             if prov_part == "cmb":
                 r = sy.sync_cmb_product(db, code_part, pages=1, channel_org=channel_org or "招商银行", watch=watchlisted, tenant_id=tenant_id)
                 return {"ok": True, "added": r, "message": f"已添加「{r.get('name')}」并同步至 {r.get('as_of')}"}
@@ -312,6 +323,16 @@ def quick_add(db: Session, q: str, channel_org: str = "", watchlisted: bool = Tr
             r = sy.sync_funds_batch(db, [pp["fund_codes"][0]], pages=1, watch=watchlisted, tenant_id=tenant_id)
             if r["results"] and r["results"][0].get("ok"):
                 return {"ok": True, "added": r["results"][0], "message": "已从粘贴文案识别基金代码并完成首次同步"}
+        # 兜底：若检索接口超时/未收录，但输入本身像工行（含代销）份额代码，直接尝试工行净值接口按代码拉取
+        from ..providers import icbc_wealth as _icbc_prov
+        q_compact = re.sub(r"\s+", "", q_clean).upper()
+        if _icbc_prov.looks_like_icbc_share_code(q_compact):
+            try:
+                r = sy.sync_icbc_product(db, q_compact, pages=1, channel_org=channel_org or "工商银行", watch=watchlisted, tenant_id=tenant_id)
+                return {"ok": True, "added": r, "message": f"已通过工行公开净值接口直接添加「{r.get('name')}」并同步至 {r.get('as_of')}"}
+            except Exception as exc:
+                db.rollback()
+                return {"ok": False, "reason": f"暂未在公开净值渠道查到「{q_clean}」（{str(exc)[:70]}）。可核对是否为 App 拼接展示码，或使用截图识别/手动补录。", "paste_preview": s.get("paste_preview"), "next_action": "manual_csv"}
         return {"ok": False, "reason": s.get("hint"), "paste_preview": s.get("paste_preview"), "next_action": "manual_csv"}
 
     q_upper = q_clean.upper()
@@ -335,7 +356,8 @@ def quick_add(db: Session, q: str, channel_org: str = "", watchlisted: bool = Tr
             r = sy.sync_icbc_product(db, chosen["share_code"], pages=1, channel_org=channel_org or "工商银行",
                                      name_hint=chosen.get("title") or "", manager_org=chosen.get("manager_org") or "",
                                      watch=watchlisted, tenant_id=tenant_id)
-            return {"ok": True, "added": r, "message": f"已添加工行产品「{r.get('name')}」并同步至 {r.get('as_of')}"}
+            extra = f"（已按你输入的代码匹配份额代码 {r.get('product_code')}）" if r.get("display_alias") else ""
+            return {"ok": True, "added": r, "message": f"已添加「{r.get('name')}」{extra}，管理人 {r.get('manager_org')}，净值同步至 {r.get('as_of')}"}
         if prov == "cmb":
             r = sy.sync_cmb_product(db, chosen["share_code"], pages=1, channel_org=channel_org or "招商银行",
                                     watch=watchlisted, tenant_id=tenant_id)

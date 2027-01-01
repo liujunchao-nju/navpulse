@@ -42,9 +42,23 @@ MANAGER_MAP: dict[str, tuple[str, str]] = {
     "PY8": ("浦银理财有限责任公司", "浦银理财"),
 }
 
-# 工行份额代码典型形态：20G2901B / 26GS1253 / 18G0101J，或 DZZQ1901
+# 工行份额代码典型形态：20G2901B / 26GS1253 / DZZQ1901，或 120034GH（6位数字+2尾字母）
 _RE_ICBC_BODY = re.compile(r"\d{2}[A-Z]{1,2}\d{3,4}[A-Z]?")
 _RE_ICBC_ALPHA = re.compile(r"[A-Z]{2,5}\d{4}[A-Z]?")
+_RE_ICBC_TWIN_SUFFIX = re.compile(r"\d{4,6}[A-Z]{2}")
+
+
+def _strip_code_variants(code: str) -> list[str]:
+    """对 App 展示可能拼接尾号（如 WFDY1D1A01）生成保守的候选份额代码。"""
+    c = re.sub(r"\s+", "", (code or "").upper())
+    out: list[str] = []
+    if len(c) >= 8 and c.isalnum():
+        if re.search(r"[A-Z]0\d$", c):
+            out.append(c[:-2])
+        alpha_tail = re.sub(r"\d+$", "", c)
+        if alpha_tail != c and len(alpha_tail) >= 5 and any(ch.isdigit() for ch in alpha_tail):
+            out.append(alpha_tail)
+    return list(dict.fromkeys(out))
 
 
 def _safe_float(value: Any) -> float | None:
@@ -88,11 +102,13 @@ def _manager_names(enro_frid: str, default_manager: str = "") -> tuple[str, str]
 
 
 def looks_like_icbc_share_code(s: str) -> bool:
-    """判断字符串是否像工行份额代码（排除 6 位基金码、招行代码、Z 登记码等）。"""
-    text = (s or "").strip().upper()
-    if not text:
+    """判断字符串是否像工行份额/代销代码（排除纯 6 位基金码、Z 登记码等）。"""
+    text = re.sub(r"\s+", "", (s or "").upper())
+    if not text or re.fullmatch(r"Z\d{10,}", text):
         return False
-    return bool(_RE_ICBC_BODY.fullmatch(text) or _RE_ICBC_ALPHA.fullmatch(text))
+    if _RE_ICBC_BODY.fullmatch(text) or _RE_ICBC_ALPHA.fullmatch(text) or _RE_ICBC_TWIN_SUFFIX.fullmatch(text):
+        return True
+    return False
 
 
 def parse_product_list_payload(payload: dict, keyword: str = "", default_manager: str = "") -> dict:
@@ -167,36 +183,77 @@ def _post_papi(path: str, body: dict, archive: bool = False, archive_tag: str = 
     return payload, meta
 
 
-def search_products(keyword: str, limit: int = 20, only_icbc_manager: bool = False) -> list[dict]:
-    """按关键字检索工行平台公开产品（普通个人份额 saleTarget=2 及其他份额组合去重合并）。"""
-    kw = (keyword or "").strip()
+_SEARCH_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _query_list_once(kw: str, sale_target: str, page_size: int) -> list[dict]:
+    payload, _ = _post_papi(
+        PRODUCT_LIST_PATH,
+        {
+            "saleTarget": sale_target,
+            "prodIdOrName": kw,
+            "zoneNo": "0000",
+            "pageIndex": 1,
+            "pageSize": page_size,
+            "enroFrid": "",
+        },
+    )
+    return parse_product_list_payload(payload, keyword=kw)["items"]
+
+
+def search_products(keyword: str, limit: int = 20, only_icbc_manager: bool = False, use_cache: bool = True) -> list[dict]:
+    """检索工行平台全部公开产品（含代销理财子）。
+
+    - 单次 saleTarget='1,2,3,4,5,6,7' 合并查询提速；失败/空结果回退双组查询；
+    - 对 App 拼接尾号（如 WFDY1D1A01）自动尝试候选份额代码（如 WFDY1D1A）；
+    - 内存缓存 30 分钟，避免批量同步重复请求目录。
+    """
+    import time as _time
+    kw = re.sub(r"\s+", "", (keyword or "").strip())
     if not kw or limit <= 0:
         return []
+    ck = f"{kw.upper()}|{limit}|{only_icbc_manager}"
+    if use_cache and ck in _SEARCH_CACHE:
+        ts, cached = _SEARCH_CACHE[ck]
+        if _time.time() - ts < 1800:
+            return [dict(x) for x in cached]
 
-    page_size = min(max(limit, 20), 50)
-    merged: dict[tuple[str, str], dict] = {}
-    # 私行/法人等其他份额覆盖 saleTarget 1,3,4,5,6,7；only_icbc_manager 时同样先取宽再按 GY 过滤
-    for sale_target in (2, "1,3,4,5,6,7"):
-        payload, _ = _post_papi(
-            PRODUCT_LIST_PATH,
-            {
-                "saleTarget": sale_target,
-                "prodIdOrName": kw,
-                "zoneNo": "0000",
-                "pageIndex": 1,
-                "pageSize": page_size,
-                "enroFrid": "",
-            },
-        )
-        parsed = parse_product_list_payload(payload, keyword=kw)
-        for it in parsed["items"]:
-            merged.setdefault((it["prod_id"], it["sale_target"]), it)
+    page_size = min(max(int(limit), 20), 50)
+    merged = {}
+    has_cn = any(0x4E00 <= ord(ch) <= 0x9FFF for ch in kw)
+    strip_cands = [] if has_cn else _strip_code_variants(kw)
+    # 像 WFDY1D1A01 这类 App 拼接尾号代码，优先查候选份额（一次请求即可命中，避免两次限速超时）
+    if strip_cands and len(strip_cands[0]) < len(kw):
+        try:
+            cand = strip_cands[0]
+            for it in _query_list_once(cand, "1,2,3,4,5,6,7", page_size):
+                if cand.upper() in it["prod_id"].upper():
+                    row = dict(it)
+                    row["matched_from"] = kw
+                    merged[(row["prod_id"], row["sale_target"])] = row
+        except Exception:
+            pass
+
+    if not merged:
+        try:
+            items = _query_list_once(kw, "1,2,3,4,5,6,7", page_size)
+            for it in items:
+                merged.setdefault((it["prod_id"], it["sale_target"]), it)
+        except Exception:
+            merged = {}
+
+    if not merged and not strip_cands:
+        for sale_target in ("2", "1,3,4,5,6,7"):
+            try:
+                for it in _query_list_once(kw, sale_target, page_size):
+                    merged.setdefault((it["prod_id"], it["sale_target"]), it)
+            except Exception:
+                continue
 
     results = list(merged.values())
     if only_icbc_manager:
         results = [it for it in results if it["enro_frid"] == "GY"]
 
-    # 精确代码优先；only_icbc_manager 时额外保证 GY 管理人优先于其他代销机构
     kw_upper = kw.upper()
     results.sort(
         key=lambda it: (
@@ -204,7 +261,10 @@ def search_products(keyword: str, limit: int = 20, only_icbc_manager: bool = Fal
             0 if it["enro_frid"] == "GY" else 1,
         )
     )
-    return results[:limit]
+    final = results[:limit]
+    if use_cache:
+        _SEARCH_CACHE[ck] = (_time.time(), final)
+    return [dict(x) for x in final]
 
 
 def parse_nav_list_payload(payload: dict, fallback_name: str = "") -> dict:
