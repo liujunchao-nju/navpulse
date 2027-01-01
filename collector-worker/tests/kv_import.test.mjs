@@ -46,6 +46,13 @@ test('processPendingKvImport: 清理指定组后分批回写 13 列行并推进 
   const idx = JSON.parse(await kv.get('pending_import:banks:index'));
   assert.deepEqual(idx.chunks, []);
   assert.ok(idx.done_at);
+  const jobs = await db.prepare("SELECT id, kind, payload FROM col_jobs WHERE id = 'export:force_after_kv_import'").all();
+  assert.equal((jobs.results || []).length, 1, '回写完成后应入队一次强制导出，保证 KV 覆盖层过期后 D1 原生分片已更新');
+  assert.equal(JSON.parse(jobs.results[0].payload).force, true);
+  // 幂等：再次调用不得重复入队
+  await processPendingKvImport({ SYNC_DB: db, SHARDS_KV: kv }, 2);
+  const jobs2 = await db.prepare("SELECT COUNT(*) AS c FROM col_jobs WHERE id = 'export:force_after_kv_import'").first();
+  assert.equal(Number(jobs2.c), 1);
 });
 
 test('processPendingKvImport: D1 写配额未恢复(7500)时返回 deferred 且不丢 index 进度', async () => {

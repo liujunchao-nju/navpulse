@@ -64,6 +64,12 @@ export async function processPendingKvImport(env, maxChunks = 2) {
   }
   if (!idx.chunks.length) {
     idx.done_at = new Date().toISOString();
+    // 回写完成后强制重导 D1 原生分片，使 KV 覆盖层 16h 过期后无缝衔接、不回退到旧数据
+    try {
+      await db.prepare(
+        'INSERT OR IGNORE INTO col_jobs (id, domain, kind, payload, priority, next_run_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).bind('export:force_after_kv_import', 'internal', 'export_start', '{"force":true}', 40, new Date().toISOString()).run();
+    } catch (e) {}
     try { await kv.put(INDEX_KEY, JSON.stringify(idx)); } catch (e) {}
   }
   return { processed, remaining: idx.chunks.length };
