@@ -164,7 +164,7 @@ def progress() -> dict:
     cache = load_cache()
     return {
         **st,
-        "cached_count": len(cache.get("items") or []),
+        "cached_count": len({it.get("product_code") for it in (cache.get("items") or []) if it.get("product_code")}),
         "total_reported": cache.get("total_reported") or 0,
         "max_page_loaded": cache.get("max_page_loaded") or 0,
         "complete": bool(cache.get("complete")),

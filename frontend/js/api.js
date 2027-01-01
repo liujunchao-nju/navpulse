@@ -150,8 +150,13 @@
         self.state = self._loadLocal();
         var params = new URLSearchParams(location.search);
         var forceSnap = params.get("mode") === "snapshot";
+        var forceLive = params.get("mode") === "live";
+        // 已知静态托管域名直接进快照模式，避免无意义请求 /api/health 产生 404 拖慢首屏；
+        // 局域网 IP / Tailscale IP 访问家中电脑时仍会正常探测后端。
+        var host = (location.hostname || "").toLowerCase();
+        var isKnownStaticHost = /\.(github\.io|pages\.dev|workers\.dev|workbuddy\.host)$/.test(host) || host === "pages.dev";
         var liveOk = false;
-        if (!forceSnap) {
+        if (!forceSnap && (!isKnownStaticHost || forceLive)) {
           try {
             var ctrl = new AbortController();
             var timer = setTimeout(function () { ctrl.abort(); }, 2200);
@@ -1112,18 +1117,24 @@
       if (this.mode === "live") return this._req("POST", "api/sync/watchlist");
       var self = this;
       return (async function () {
-        var refreshed = false;
+        var refreshed = false, netErr = "";
         try {
           var r = await fetch("data/snapshot.json?t=" + Date.now(), { cache: "no-store" });
           if (r.ok) {
             var snap = await r.json();
+            if (!snap || !Array.isArray(snap.instruments)) throw new Error("快照格式异常");
             (snap.instruments || []).forEach(function (it) { it.ref = it.uid || it.provider_key; it.id = it.provider_key; });
             self.snapshot = snap;
             refreshed = true;
+          } else {
+            netErr = "HTTP " + r.status;
           }
-        } catch (e) {}
+        } catch (e) { netErr = e.message || String(e); }
+        self.ccbPool = null;
+        if (refreshed) { try { await self._ensureCcbPool(); } catch (e) {} }
         var ov = await self.getOverview();
-        return { ok: true, message: refreshed ? "已重新读取最新公开快照（静态模式不执行后台抓源）" : "已按本地缓存快照重新计算（网络读取失败，沿用当前快照）", overview: ov };
+        return { ok: true, network_ok: refreshed, stale_used: !refreshed, network_error: netErr,
+          message: refreshed ? "已重新读取最新公开快照（含建行目录）" : "网络读取最新快照失败，已沿用本机当前快照计算（可稍后重试）", overview: ov };
       })();
     },
 
@@ -1238,6 +1249,106 @@
       var deepLocal = JSON.parse(JSON.stringify(this.state));
       deepLocal.settings = cleanSettings(deepLocal.settings);
       return Promise.resolve(JSON.parse(JSON.stringify({ app: "NavPulseLocal", exported_at: Domain.nowLocalIso(), local: deepLocal })));
+    },
+
+    // 零后端“账本口令”导出与预览/恢复：NP1.=gzip压缩Base64Url，NP0.=未压缩，NPE1.=PBKDF2+AES-GCM真加密
+    exportLedgerToken: async function (password) {
+      var payload = await this.exportBackup();
+      var raw = new TextEncoder().encode(JSON.stringify(payload));
+      var outBytes = raw, prefix = "NP0.";
+      if (typeof CompressionStream !== "undefined") {
+        try {
+          var cs = new CompressionStream("gzip");
+          var writer = cs.writable.getWriter();
+          writer.write(raw); writer.close();
+          var reader = cs.readable.getReader();
+          var chunks = [], total = 0;
+          while (true) {
+            var r = await reader.read();
+            if (r.done) break;
+            chunks.push(r.value); total += r.value.length;
+          }
+          var merged = new Uint8Array(total), off = 0;
+          chunks.forEach(function (c) { merged.set(c, off); off += c.length; });
+          if (merged.length < raw.length) { outBytes = merged; prefix = "NP1."; }
+        } catch (e) {}
+      }
+      if (password && String(password).length > 0) {
+        if (!window.crypto || !crypto.subtle) throw new Error("当前环境不支持安全加密（请在 https 链接或本机 localhost 下使用加密口令）");
+        var salt = crypto.getRandomValues(new Uint8Array(16));
+        var iv = crypto.getRandomValues(new Uint8Array(12));
+        var key = await crypto.subtle.deriveKey(
+          { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+          await crypto.subtle.importKey("raw", new TextEncoder().encode(String(password)), "PBKDF2", false, ["deriveKey"]),
+          { name: "AES-GCM", length: 256 }, false, ["encrypt"]
+        );
+        var enc = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, outBytes));
+        var packed = new Uint8Array(salt.length + iv.length + enc.length);
+        packed.set(salt, 0); packed.set(iv, 16); packed.set(enc, 28);
+        outBytes = packed; prefix = "NPE1.";
+      }
+      var binary = "";
+      for (var i = 0; i < outBytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, Array.prototype.slice.call(outBytes, i, i + 0x8000));
+      var b64 = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      return { token: prefix + b64, bytes: outBytes.length, rawBytes: raw.length, encrypted: prefix === "NPE1." };
+    },
+    decodeLedgerTokenPreview: async function (tokenText, password) {
+      var m = String(tokenText || "").match(/NPE1\.[A-Za-z0-9_-]+|NP[01]\.[A-Za-z0-9_-]+/);
+      if (!m) throw new Error("未识别到有效口令格式（应以 NPE1.、NP1. 或 NP0. 开头，请完整粘贴）");
+      var token = m[0], isEnc = token.indexOf("NPE1.") === 0;
+      var prefix = isEnc ? "NPE1." : token.slice(0, 4), bodyB64 = token.slice(prefix.length).replace(/-/g, "+").replace(/_/g, "/");
+      while (bodyB64.length % 4) bodyB64 += "=";
+      var bin = atob(bodyB64);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (isEnc) {
+        if (!password) throw new Error("这是一段加密口令（NPE1.），请输入备份密码后重试");
+        var salt2 = bytes.slice(0, 16), iv2 = bytes.slice(16, 28), cipher2 = bytes.slice(28);
+        var key2 = await crypto.subtle.deriveKey(
+          { name: "PBKDF2", salt: salt2, iterations: 100000, hash: "SHA-256" },
+          await crypto.subtle.importKey("raw", new TextEncoder().encode(String(password)), "PBKDF2", false, ["deriveKey"]),
+          { name: "AES-GCM", length: 256 }, false, ["decrypt"]
+        );
+        try {
+          var dec = await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv2 }, key2, cipher2);
+          bytes = new Uint8Array(dec);
+        } catch (e) {
+          throw new Error("解密失败：密码不正确或口令不完整");
+        }
+      }
+      if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+        if (typeof DecompressionStream === "undefined") throw new Error("当前浏览器不支持解压 NP1. 压缩口令，请换新版 Safari/Chrome 或在原设备导出文件备份");
+        var ds = new DecompressionStream("gzip");
+        var writer = ds.writable.getWriter();
+        writer.write(bytes); writer.close();
+        var reader = ds.readable.getReader();
+        var chunks = [], total = 0;
+        while (true) {
+          var r = await reader.read();
+          if (r.done) break;
+          chunks.push(r.value); total += r.value.length;
+        }
+        var merged = new Uint8Array(total), off = 0;
+        chunks.forEach(function (c) { merged.set(c, off); off += c.length; });
+        bytes = merged;
+      }
+      var obj = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+      if (!obj || (!obj.local && !obj.transactions)) throw new Error("口令内容不是本应用的账本备份");
+      var loc = obj.local || {};
+      return {
+        payload: obj,
+        summary: {
+          exportedAt: obj.exported_at || "未知时间",
+          txCount: Array.isArray(loc.transactions) ? loc.transactions.length : (Array.isArray(obj.transactions) ? obj.transactions.length : 0),
+          watchCount: Array.isArray(loc.watchlist) ? loc.watchlist.length : 0,
+          ruleCount: Array.isArray(loc.rules) ? loc.rules.length : 0,
+          sizeKb: Math.round(bytes.length / 1024 * 10) / 10,
+        },
+      };
+    },
+    importLedgerTokenPayload: async function (payload) {
+      await this.importBackup(payload);
+      return { ok: true };
     },
     importBackup: function (payload) {
       if (this.mode === "live") return this._req("POST", "api/import/backup", { payload: payload });

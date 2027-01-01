@@ -591,25 +591,45 @@
       var valDay = vdList.length ? vdList[vdList.length - 1] : null;
       var prevValDay = vdList.length >= 2 ? vdList[vdList.length - 2] : null;
       var vdIso = valDay !== null ? fromDayNum(valDay) : priceDateStr;
+      function netPrinBefore(dayNumX) {
+        var s = 0;
+        tList.forEach(function (t) {
+          var cdT = dparse(t.confirm_date);
+          if (cdT < dayNumX) {
+            var amT = t.amount !== null && t.amount !== undefined ? Number(t.amount) : Number(t.net_amount || 0);
+            if (t.side === "BUY") s += amT;
+            else if (t.side === "SELL") s -= amT;
+          }
+        });
+        return s > 0 ? s : 0;
+      }
       var gainOnVd = 0;
       if (unitKind === "income" && valDay !== null) {
         var entryI = (inst.income_map || {})[fromDayNum(valDay)] || {};
         var wvI = entryI.wanshou;
-        var basePrin = 0;
-        tList.forEach(function (t) {
-          var cdT = dparse(t.confirm_date);
-          if (cdT < valDay) {
-            var amT = t.amount !== null && t.amount !== undefined ? Number(t.amount) : Number(t.net_amount || 0);
-            if (t.side === "BUY") basePrin += amT;
-            else if (t.side === "SELL") basePrin -= amT;
-          }
-        });
-        if (basePrin < 0) basePrin = 0;
+        var basePrin = netPrinBefore(valDay);
         if (wvI !== null && wvI !== undefined && basePrin > 0) gainOnVd = Math.round(basePrin * Number(wvI) / 10000 * 1e6) / 1e6;
       } else {
         gainOnVd = (valDay !== null && byDate[valDay]) ? byDate[valDay].gain : 0;
       }
-      posDailyInfo[iid + ":" + aid] = { val_date: vdIso, prev_val_date: prevValDay !== null ? fromDayNum(prevValDay) : null, gain: gainOnVd };
+      // 严格昨日目标日：只认归属日恰等于 anchor-1 的数据，不把今天的收益混进昨日
+      var targetDay = anchor - 1, hasTarget = false, targetGain = 0, spanDays = 1;
+      if (unitKind === "income") {
+        var tEntry = (inst.income_map || {})[fromDayNum(targetDay)] || {};
+        if (tEntry.wanshou !== null && tEntry.wanshou !== undefined) {
+          targetGain = Math.round(netPrinBefore(targetDay) * Number(tEntry.wanshou) / 10000 * 1e6) / 1e6;
+          hasTarget = true;
+        }
+      } else if (inst.price_map && inst.price_map[fromDayNum(targetDay)] !== null && inst.price_map[fromDayNum(targetDay)] !== undefined) {
+        var prevDays = Object.keys(inst.price_map).map(function (k) { return dparse(k); }).filter(function (dn) { return dn < targetDay && inst.price_map[fromDayNum(dn)] !== null && inst.price_map[fromDayNum(dn)] !== undefined; });
+        if (prevDays.length) spanDays = Math.max(1, targetDay - Math.max.apply(null, prevDays));
+        targetGain = byDate[targetDay] ? byDate[targetDay].gain : 0;
+        hasTarget = true;
+      }
+      posDailyInfo[iid + ":" + aid] = {
+        val_date: vdIso, prev_val_date: prevValDay !== null ? fromDayNum(prevValDay) : null,
+        gain: gainOnVd, has_target: hasTarget, target_gain: targetGain, span_days: spanDays,
+      };
 
       positions.push({
         key: iid + ":" + aid, instrument_id: iid, account_id: aid, account_name: aid ? accName : "未指定账户",
@@ -732,24 +752,30 @@
       var vd = info.val_date;
       if (!vd) return;
       var g = Number(info.gain || 0);
-      var up = vd >= expectedIso;
+      var up = !!info.has_target;
+      var tg = up ? r2(info.target_gain || 0) : null;
       items.push({
         key: p.key, instrument_id: p.instrument_id, name: p.name, unit_kind: p.unit_kind, account_name: p.account_name,
-        val_date: vd, prev_val_date: info.prev_val_date || null, latest_gain: r2(g), is_updated_to_yesterday: !!up,
+        target_date: expectedIso, val_date: vd, prev_val_date: info.prev_val_date || null,
+        latest_gain: r2(g), target_gain: tg, span_days: Number(info.span_days || 1),
+        is_updated_to_yesterday: up, has_target_data: up,
         market_value: r2(p.market_value || 0),
       });
     });
     items.sort(function (a, b) {
-      if (a.val_date !== b.val_date) return a.val_date < b.val_date ? 1 : -1;
-      return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0);
+      var ga = a.is_updated_to_yesterday ? 0 : 1, gb = b.is_updated_to_yesterday ? 0 : 1;
+      if (ga !== gb) return ga - gb;
+      if (a.val_date !== b.val_date) return a.val_date < b.val_date ? -1 : 1;
+      return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
     });
     var settled = 0, totalLatest = 0, upCnt = 0;
     items.forEach(function (x) {
       totalLatest += x.latest_gain;
-      if (x.is_updated_to_yesterday) { settled += x.latest_gain; upCnt += 1; }
+      if (x.target_gain !== null) { settled += x.target_gain; upCnt += 1; }
     });
     return {
       expected_date: expectedIso,
+      target_date: expectedIso,
       yesterday_settled_gain: r2(settled),
       latest_gain_total: r2(totalLatest),
       updated_count: upCnt,

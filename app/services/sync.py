@@ -3,7 +3,14 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+
+CST_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
+
+
+def _beijing_now_str() -> str:
+    """GitHub Actions 默认容器为 UTC 时区，统一输出北京时间字符串，避免日期/时点偏差 8 小时。"""
+    return datetime.now(CST_TZ).strftime("%Y-%m-%d %H:%M:%S")
 from pathlib import Path
 
 from sqlalchemy import select
@@ -215,7 +222,7 @@ def sync_repo_rates(db: Session, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
                 "quote_time": q.get("quote_time"),
             })
         payload = {
-            "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "as_of": _beijing_now_str(),
             "source": "腾讯证券公开行情（收盘后显示最近收盘）",
             "items": items,
         }
@@ -514,7 +521,7 @@ def refresh_watchlist(db: Session, tenant_id: int = DEFAULT_TENANT_ID) -> dict:
             db.rollback()
             r_ccb.append({"ok": False, "code": sc, "error": str(exc)})
     r_quotes = sync_quotes_batch(db, secids, create_missing=False, tenant_id=tenant_id) if secids else {"ok": True, "saved": 0}
-    return {"funds": r_funds, "bank_wealth": r_boc, "icbc": r_icbc, "cmb": r_cmb, "ccb": r_ccb, "quotes": r_quotes, "finished_at": datetime.now().isoformat(timespec="seconds")}
+    return {"funds": r_funds, "bank_wealth": r_boc, "icbc": r_icbc, "cmb": r_cmb, "ccb": r_ccb, "quotes": r_quotes, "finished_at": _beijing_now_str()}
 
 
 def _held_ids(db: Session, tenant_id: int) -> set[int]:
@@ -617,7 +624,8 @@ def build_public_snapshot(db: Session, include_catalog_limit: int = 0) -> tuple[
         "schema_version": 1,
         "mode": "snapshot",
         "product_name": "份额观测台 · NavPulse",
-        "generated_at": now_dt.isoformat(sep=" ", timespec="seconds"),
+        "generated_at": _beijing_now_str(),
+        "generated_tz": "Asia/Shanghai (UTC+8)",
         "notice": "公共快照仅含公开行情/净值/万份收益。你在本页录入的持仓与提醒规则只保存在当前浏览器 localStorage，不会上传到服务器。",
         "instruments": public_items,
         "public_quotas": pub_quotas,

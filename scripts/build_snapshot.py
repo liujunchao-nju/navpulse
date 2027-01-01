@@ -105,7 +105,7 @@ def worker_run(out_dir: Path) -> int:
         print("[snapshot] fetching CCB catalog pages for public pool...", flush=True)
         raw_pool = []
         total_rep = 0
-        pages_n = int(os.environ.get("NAVPULSE_SNAPSHOT_CCB_PAGES", "24"))
+        pages_n = int(os.environ.get("NAVPULSE_SNAPSHOT_CCB_PAGES", "40"))
         for pg in range(1, max(0, min(pages_n, 50)) + 1):
             try:
                 p = ccb.fetch_list_page(pg)
@@ -153,11 +153,25 @@ def worker_run(out_dir: Path) -> int:
         if catalog:
             (out_dir / "bocwm_catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
-        # 构造公开 CCB 精选池：优先非封闭与万份收益产品
+        # 构造公开 CCB 精选池：优先非封闭与万份收益产品，并按产品代码去重（原始分页跨页有重码，去重后保证每产品唯一）
         non_closed = [x for x in raw_pool if x.get("s") != "04"]
         closed = [x for x in raw_pool if x.get("s") == "04"]
         non_closed.sort(key=lambda x: (x.get("k") == "income", x.get("d") or ""), reverse=True)
-        chosen_pool = non_closed[:750] + closed[:150]
+        pool_map: dict = {}
+        for x in non_closed:
+            if x.get("c"):
+                pool_map.setdefault(x["c"], x)
+            if len(pool_map) >= 900:
+                break
+        closed_added = 0
+        for x in closed:
+            c = x.get("c")
+            if c and c not in pool_map:
+                pool_map[c] = x
+                closed_added += 1
+                if closed_added >= 200:
+                    break
+        chosen_pool = list(pool_map.values())
         pool_doc = {"meta": {"updated_at": payload["generated_at"], "source_total": total_rep or len(raw_pool), "page_count": pages_n}, "items": chosen_pool}
         (out_dir / "ccb_pool.json").write_text(json.dumps(pool_doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         return 0
@@ -200,11 +214,26 @@ def merge_fallback(payload: dict, prev: dict | None) -> dict:
 
 
 def merge_ccb_pool_fallback(new_doc: dict, prev_doc: dict | None) -> dict:
-    if new_doc.get("items"):
+    """目录抗缩水合并：新旧按产品代码取并集（新条目覆盖同代码旧条目），避免部分页失败导致目录大幅缩水。"""
+    if not prev_doc or not prev_doc.get("items"):
         return new_doc
-    if prev_doc and prev_doc.get("items"):
-        prev_doc["meta"] = dict(prev_doc.get("meta") or {}, fallback_from_previous=True)
-        return prev_doc
+    merged: dict = {}
+    for x in prev_doc["items"]:
+        if isinstance(x, dict) and x.get("c"):
+            merged[x["c"]] = x
+    for x in (new_doc.get("items") or []):
+        if isinstance(x, dict) and x.get("c"):
+            merged[x["c"]] = x
+    new_cnt = len(new_doc.get("items") or [])
+    prev_cnt = len(prev_doc["items"])
+    meta = dict(new_doc.get("meta") or prev_doc.get("meta") or {})
+    if new_cnt < max(50, prev_cnt * 0.5):
+        # 异常缩减保护：新数据量不足上次一半时以旧数据为主，并标注来源状态
+        meta["partial_fetch_guard"] = True
+        meta["previous_item_count"] = prev_cnt
+        meta["current_fetched_count"] = new_cnt
+    new_doc["items"] = list(merged.values())
+    new_doc["meta"] = meta
     return new_doc
 
 
@@ -255,6 +284,12 @@ def main() -> int:
         (target / "ccb_pool.json").write_text(json.dumps(merged_pool, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
     shutil.copy2(ROOT / "frontend" / "index.html", dist / "index.html")
+    if (ROOT / "frontend" / "manifest.webmanifest").exists():
+        shutil.copy2(ROOT / "frontend" / "manifest.webmanifest", dist / "manifest.webmanifest")
+    if (ROOT / "frontend" / "sw.js").exists():
+        shutil.copy2(ROOT / "frontend" / "sw.js", dist / "sw.js")
+    if (ROOT / "frontend" / "icons").exists():
+        shutil.copytree(ROOT / "frontend" / "icons", dist / "icons", dirs_exist_ok=True)
     shutil.copytree(ROOT / "frontend" / "css", dist / "css", dirs_exist_ok=True)
     shutil.copytree(ROOT / "frontend" / "js", dist / "js", dirs_exist_ok=True)
     (dist / ".nojekyll").write_text("", encoding="utf-8")

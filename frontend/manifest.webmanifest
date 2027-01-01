@@ -1,0 +1,32 @@
+{
+  "name": "份额观测台 · NavPulse",
+  "short_name": "份额观测台",
+  "description": "净值/万份收益与银行在售产品换品对比台。个人账本只保存在你的设备本地。",
+  "lang": "zh-CN",
+  "start_url": "./?mode=snapshot",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F5F5F7",
+  "theme_color": "#183454",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

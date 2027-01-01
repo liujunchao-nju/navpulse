@@ -59,6 +59,15 @@ jobs:
           PREV_CCB_POOL_FILE: prev_ccb_pool.json
           PYTHONUTF8: "1"
 
+      - name: Notify public NAV updates (optional Server酱 push, non-blocking)
+        continue-on-error: true
+        run: python scripts/notify_public_update.py
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          PREV_SNAPSHOT_FILE: prev_published_snapshot.json
+          PUBLIC_SITE_URL: https://liujunchao-nju.github.io/navpulse/
+          PYTHONUTF8: "1"
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
@@ -66,6 +75,14 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist_site
+
+      # 同时上传一份普通 artifact（供可选的 Cloudflare Pages 备用站工作流下载完全相同的一份文件）
+      - name: Upload dist_site artifact for optional mirror
+        uses: actions/upload-artifact@v4
+        with:
+          name: navpulse-dist-site
+          path: dist_site
+          retention-days: 3
 
   deploy:
     environment:

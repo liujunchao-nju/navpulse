@@ -2,7 +2,8 @@
   "schema_version": 1,
   "mode": "snapshot",
   "product_name": "份额观测台 · NavPulse",
-  "generated_at": "2027-01-01 13:36:53",
+  "generated_at": "2027-01-01 13:58:27",
+  "generated_tz": "Asia/Shanghai (UTC+8)",
   "notice": "公共快照仅含公开行情/净值/万份收益。你在本页录入的持仓与提醒规则只保存在当前浏览器 localStorage，不会上传到服务器。",
   "instruments": [
     {
@@ -28,7 +29,7 @@
       "meta": {
         "sy_type": "每万份收益"
       },
-      "updated_at": "2027-01-01 13:35:00",
+      "updated_at": "2027-01-01 13:55:29",
       "uid": "fund:000198",
       "metrics": {
         "as_of": "2026-12-31",
@@ -282,7 +283,7 @@
         ],
         "top10_quarter": "2026年3季度股票投资明细"
       },
-      "updated_at": "2027-01-01 13:35:02",
+      "updated_at": "2027-01-01 13:55:30",
       "uid": "fund:110022",
       "metrics": {
         "as_of": "2026-12-31",
@@ -516,7 +517,7 @@
         "detail_url": "",
         "unit_kind": "income"
       },
-      "updated_at": "2027-01-01 13:35:02",
+      "updated_at": "2027-01-01 13:55:30",
       "uid": "bocwm:LXTT54A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -652,7 +653,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:03",
+      "updated_at": "2027-01-01 13:55:31",
       "uid": "bocwm:WFGPJAY7DCYQA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -737,7 +738,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:04",
+      "updated_at": "2027-01-01 13:55:32",
       "uid": "bocwm:WFGPJAY14DCYQA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -822,7 +823,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:05",
+      "updated_at": "2027-01-01 13:55:34",
       "uid": "bocwm:WFCZRK02A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -907,7 +908,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:07",
+      "updated_at": "2027-01-01 13:55:35",
       "uid": "bocwm:CYQESGYX14DA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -992,7 +993,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:08",
+      "updated_at": "2027-01-01 13:55:36",
       "uid": "bocwm:CYQWFXYJX30D06A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1077,7 +1078,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:09",
+      "updated_at": "2027-01-01 13:55:37",
       "uid": "bocwm:CYQWFCZ90D02A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1162,7 +1163,7 @@
         "detail_url": "",
         "unit_kind": "nav"
       },
-      "updated_at": "2027-01-01 13:35:10",
+      "updated_at": "2027-01-01 13:55:38",
       "uid": "bocwm:CYQESGYX90DA",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1249,7 +1250,7 @@
         "table_type": "0",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:35:10",
+      "updated_at": "2027-01-01 13:55:39",
       "uid": "icbc:20G2901B",
       "metrics": {
         "as_of": "2026-12-30",
@@ -1438,7 +1439,7 @@
         "table_type": "4",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:35:13",
+      "updated_at": "2027-01-01 13:55:42",
       "uid": "icbc:DZZQ1901",
       "metrics": {
         "as_of": "2026-12-29",
@@ -1567,7 +1568,7 @@
         "table_type": "4",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:35:17",
+      "updated_at": "2027-01-01 13:55:45",
       "uid": "icbc:23G2000E",
       "metrics": {
         "as_of": "2026-12-30",
@@ -1694,7 +1695,7 @@
         "table_type": "0",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:35:19",
+      "updated_at": "2027-01-01 13:55:48",
       "uid": "icbc:18G0101J",
       "metrics": {
         "as_of": "2026-12-30",
@@ -1889,7 +1890,7 @@
         "full_name": "招银理财招赢朝招金多元稳健型现金管理类理财计划",
         "income_placeholder_skipped": 0
       },
-      "updated_at": "2027-01-01 13:35:26",
+      "updated_at": "2027-01-01 13:55:54",
       "uid": "cmb:7007",
       "metrics": {
         "as_of": "2026-12-30",
@@ -2084,7 +2085,7 @@
         "full_name": "招银理财招睿金鼎十八月定开1号固定收益类理财计划",
         "income_placeholder_skipped": 0
       },
-      "updated_at": "2027-01-01 13:35:28",
+      "updated_at": "2027-01-01 13:55:56",
       "uid": "cmb:107601A",
       "metrics": {
         "as_of": "2026-12-23",
@@ -2213,7 +2214,7 @@
         "full_name": "招银理财招睿添利180天持有期1号固定收益类理财计划",
         "income_placeholder_skipped": 0
       },
-      "updated_at": "2027-01-01 13:35:31",
+      "updated_at": "2027-01-01 13:55:59",
       "uid": "cmb:107388A",
       "metrics": {
         "as_of": "2026-12-29",
@@ -2345,7 +2346,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:36:28",
+      "updated_at": "2027-01-01 13:57:31",
       "uid": "ccb:JXFXZDCY30D070302",
       "metrics": {
         "as_of": "2026-12-30",
@@ -2757,7 +2758,7 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:36:39",
+      "updated_at": "2027-01-01 13:57:42",
       "uid": "ccb:2501XO042A0000000",
       "metrics": {
         "as_of": "2026-12-30",
@@ -3271,6 +3272,1214 @@
       ]
     },
     {
+      "id": "ccb:JX2018KF01000LB01",
+      "provider_key": "ccb:JX2018KF01000LB01",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "龙宝按日开放式理财产品(代销建信理财)",
+      "manager_org": "建信理财有限责任公司",
+      "channel_org": "建设银行",
+      "share_code": "JX2018KF01000LB01",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "0JH",
+      "provider": "ccb",
+      "unit_kind": "income",
+      "term_text": "每日开放",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JX2018KF01000LB01",
+        "unit_kind": "income",
+        "manager_short": "建信理财",
+        "sub_type": "07",
+        "market_id": "0JH",
+        "agency_id": "005",
+        "income_disclosed": true
+      },
+      "updated_at": "2027-01-01 13:57:53",
+      "uid": "ccb:JX2018KF01000LB01",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "wanshou": 0.2831,
+        "yield7d_pct": 1.02,
+        "avg7_wanshou": 0.276743,
+        "avg14_wanshou": 0.28185,
+        "calc_yield7d_compound_pct": 1.015216,
+        "yield7d_official_minus_calc_bp": 0.478,
+        "wanshou_avg7_chg_pct": -3.5595,
+        "zero_days_month": 0,
+        "negative_days_month": 0,
+        "zero_days_7d": 0
+      },
+      "series": [
+        {
+          "date": "2026-10-02",
+          "wanshou": 0.3012,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-10-03",
+          "wanshou": 0.3012,
+          "yield7d_pct": 1.0999999999999999
+        },
+        {
+          "date": "2026-10-04",
+          "wanshou": 0.3015,
+          "yield7d_pct": 1.0999999999999999
+        },
+        {
+          "date": "2026-10-05",
+          "wanshou": 0.3012,
+          "yield7d_pct": 1.0999999999999999
+        },
+        {
+          "date": "2026-10-06",
+          "wanshou": 0.3012,
+          "yield7d_pct": 1.11
+        },
+        {
+          "date": "2026-10-07",
+          "wanshou": 0.3016,
+          "yield7d_pct": 1.11
+        },
+        {
+          "date": "2026-10-08",
+          "wanshou": 0.2964,
+          "yield7d_pct": 1.0999999999999999
+        },
+        {
+          "date": "2026-10-09",
+          "wanshou": 0.2952,
+          "yield7d_pct": 1.0999999999999999
+        },
+        {
+          "date": "2026-10-10",
+          "wanshou": 0.2953,
+          "yield7d_pct": 1.0999999999999999
+        },
+        {
+          "date": "2026-10-11",
+          "wanshou": 0.2952,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-10-12",
+          "wanshou": 0.2949,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-10-13",
+          "wanshou": 0.2951,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-10-14",
+          "wanshou": 0.295,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-15",
+          "wanshou": 0.296,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-16",
+          "wanshou": 0.2962,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-17",
+          "wanshou": 0.2945,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-18",
+          "wanshou": 0.2945,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-19",
+          "wanshou": 0.2943,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-20",
+          "wanshou": 0.293,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-21",
+          "wanshou": 0.293,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-22",
+          "wanshou": 0.2918,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-23",
+          "wanshou": 0.2929,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-24",
+          "wanshou": 0.293,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-25",
+          "wanshou": 0.293,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-26",
+          "wanshou": 0.2969,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-27",
+          "wanshou": 0.2924,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-28",
+          "wanshou": 0.2914,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-29",
+          "wanshou": 0.2934,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-30",
+          "wanshou": 0.3,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-10-31",
+          "wanshou": 0.2989,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-01",
+          "wanshou": 0.2989,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-02",
+          "wanshou": 0.295,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-03",
+          "wanshou": 0.2943,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-04",
+          "wanshou": 0.2954,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-05",
+          "wanshou": 0.2943,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-06",
+          "wanshou": 0.2963,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-07",
+          "wanshou": 0.2961,
+          "yield7d_pct": 1.09
+        },
+        {
+          "date": "2026-11-08",
+          "wanshou": 0.2961,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-09",
+          "wanshou": 0.2955,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-10",
+          "wanshou": 0.2956,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-11",
+          "wanshou": 0.2952,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-12",
+          "wanshou": 0.2947,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-13",
+          "wanshou": 0.2939,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-14",
+          "wanshou": 0.2935,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-15",
+          "wanshou": 0.2928,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-16",
+          "wanshou": 0.2924,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-17",
+          "wanshou": 0.2928,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-18",
+          "wanshou": 0.2933,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-19",
+          "wanshou": 0.2921,
+          "yield7d_pct": 1.08
+        },
+        {
+          "date": "2026-11-20",
+          "wanshou": 0.2918,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-21",
+          "wanshou": 0.2919,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-22",
+          "wanshou": 0.2919,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-23",
+          "wanshou": 0.2908,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-24",
+          "wanshou": 0.2912,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-25",
+          "wanshou": 0.2913,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-26",
+          "wanshou": 0.2896,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-27",
+          "wanshou": 0.2898,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-28",
+          "wanshou": 0.2898,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-29",
+          "wanshou": 0.2898,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-11-30",
+          "wanshou": 0.295,
+          "yield7d_pct": 1.0699999999999998
+        },
+        {
+          "date": "2026-12-01",
+          "wanshou": 0.2855,
+          "yield7d_pct": 1.06
+        },
+        {
+          "date": "2026-12-02",
+          "wanshou": 0.2857,
+          "yield7d_pct": 1.06
+        },
+        {
+          "date": "2026-12-03",
+          "wanshou": 0.2803,
+          "yield7d_pct": 1.06
+        },
+        {
+          "date": "2026-12-04",
+          "wanshou": 0.2812,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-05",
+          "wanshou": 0.2803,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-06",
+          "wanshou": 0.2807,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-07",
+          "wanshou": 0.2806,
+          "yield7d_pct": 1.03
+        },
+        {
+          "date": "2026-12-08",
+          "wanshou": 0.2829,
+          "yield7d_pct": 1.03
+        },
+        {
+          "date": "2026-12-09",
+          "wanshou": 0.2852,
+          "yield7d_pct": 1.03
+        },
+        {
+          "date": "2026-12-10",
+          "wanshou": 0.2861,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-11",
+          "wanshou": 0.2845,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-12",
+          "wanshou": 0.285,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-13",
+          "wanshou": 0.2846,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-14",
+          "wanshou": 0.2851,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-15",
+          "wanshou": 0.2884,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-16",
+          "wanshou": 0.2876,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-17",
+          "wanshou": 0.2877,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-18",
+          "wanshou": 0.2876,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-19",
+          "wanshou": 0.2876,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-20",
+          "wanshou": 0.2876,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-21",
+          "wanshou": 0.2887,
+          "yield7d_pct": 1.06
+        },
+        {
+          "date": "2026-12-22",
+          "wanshou": 0.284,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-23",
+          "wanshou": 0.2855,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.283,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.2749,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.2732,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.2724,
+          "yield7d_pct": 1.03
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.2762,
+          "yield7d_pct": 1.02
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.2744,
+          "yield7d_pct": 1.02
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.2831,
+          "yield7d_pct": 1.02
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JX2018KF01000LB01",
+      "recent_income_tail": [
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.283,
+          "yield7d_pct": 1.05
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.2749,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.2732,
+          "yield7d_pct": 1.04
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.2724,
+          "yield7d_pct": 1.03
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.2762,
+          "yield7d_pct": 1.02
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.2744,
+          "yield7d_pct": 1.02
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.2831,
+          "yield7d_pct": 1.02
+        }
+      ]
+    },
+    {
+      "id": "ccb:JXJXBGS2023060205",
+      "provider_key": "ccb:JXJXBGS2023060205",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "建信宝按日开放式产品第5期（代销建信理财)",
+      "manager_org": "建信理财有限责任公司",
+      "channel_org": "建设银行",
+      "share_code": "JXJXBGS2023060205",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "0JH",
+      "provider": "ccb",
+      "unit_kind": "income",
+      "term_text": "每日开放",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXJXBGS2023060205",
+        "unit_kind": "income",
+        "manager_short": "建信理财",
+        "sub_type": "07",
+        "market_id": "0JH",
+        "agency_id": "005",
+        "income_disclosed": true
+      },
+      "updated_at": "2027-01-01 13:58:04",
+      "uid": "ccb:JXJXBGS2023060205",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "wanshou": 0.3226,
+        "yield7d_pct": 1.18,
+        "avg7_wanshou": 0.3201,
+        "avg14_wanshou": 0.321821,
+        "calc_yield7d_compound_pct": 1.175198,
+        "yield7d_official_minus_calc_bp": 0.48,
+        "wanshou_avg7_chg_pct": -1.0641,
+        "zero_days_month": 0,
+        "negative_days_month": 0,
+        "zero_days_7d": 0
+      },
+      "series": [
+        {
+          "date": "2026-10-02",
+          "wanshou": 0.3401,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-03",
+          "wanshou": 0.3401,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-04",
+          "wanshou": 0.3401,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-05",
+          "wanshou": 0.3401,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-06",
+          "wanshou": 0.3402,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-07",
+          "wanshou": 0.3402,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-08",
+          "wanshou": 0.3438,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-09",
+          "wanshou": 0.3438,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-10",
+          "wanshou": 0.3438,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-11",
+          "wanshou": 0.3438,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-12",
+          "wanshou": 0.3438,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-13",
+          "wanshou": 0.3452,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-14",
+          "wanshou": 0.3439,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-15",
+          "wanshou": 0.3473,
+          "yield7d_pct": 1.27
+        },
+        {
+          "date": "2026-10-16",
+          "wanshou": 0.3447,
+          "yield7d_pct": 1.27
+        },
+        {
+          "date": "2026-10-17",
+          "wanshou": 0.3423,
+          "yield7d_pct": 1.27
+        },
+        {
+          "date": "2026-10-18",
+          "wanshou": 0.3423,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-19",
+          "wanshou": 0.3427,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-20",
+          "wanshou": 0.3422,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-21",
+          "wanshou": 0.3445,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-22",
+          "wanshou": 0.3412,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-23",
+          "wanshou": 0.3412,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-24",
+          "wanshou": 0.3412,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-25",
+          "wanshou": 0.3412,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-26",
+          "wanshou": 0.3417,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-27",
+          "wanshou": 0.3414,
+          "yield7d_pct": 1.26
+        },
+        {
+          "date": "2026-10-28",
+          "wanshou": 0.341,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-29",
+          "wanshou": 0.3412,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-30",
+          "wanshou": 0.3376,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-10-31",
+          "wanshou": 0.3376,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-01",
+          "wanshou": 0.3376,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-02",
+          "wanshou": 0.3451,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-03",
+          "wanshou": 0.341,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-04",
+          "wanshou": 0.3408,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-05",
+          "wanshou": 0.3405,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-06",
+          "wanshou": 0.3406,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-07",
+          "wanshou": 0.3406,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-08",
+          "wanshou": 0.3406,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-09",
+          "wanshou": 0.3405,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-10",
+          "wanshou": 0.3402,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-11",
+          "wanshou": 0.3402,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-12",
+          "wanshou": 0.3399,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-13",
+          "wanshou": 0.34,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-14",
+          "wanshou": 0.3401,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-15",
+          "wanshou": 0.3401,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-16",
+          "wanshou": 0.3394,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-17",
+          "wanshou": 0.3397,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-18",
+          "wanshou": 0.3392,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-19",
+          "wanshou": 0.339,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-20",
+          "wanshou": 0.3358,
+          "yield7d_pct": 1.25
+        },
+        {
+          "date": "2026-11-21",
+          "wanshou": 0.3358,
+          "yield7d_pct": 1.24
+        },
+        {
+          "date": "2026-11-22",
+          "wanshou": 0.3359,
+          "yield7d_pct": 1.24
+        },
+        {
+          "date": "2026-11-23",
+          "wanshou": 0.3355,
+          "yield7d_pct": 1.24
+        },
+        {
+          "date": "2026-11-24",
+          "wanshou": 0.3354,
+          "yield7d_pct": 1.24
+        },
+        {
+          "date": "2026-11-25",
+          "wanshou": 0.3352,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-11-26",
+          "wanshou": 0.3351,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-11-27",
+          "wanshou": 0.335,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-11-28",
+          "wanshou": 0.335,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-11-29",
+          "wanshou": 0.335,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-11-30",
+          "wanshou": 0.3349,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-12-01",
+          "wanshou": 0.3285,
+          "yield7d_pct": 1.23
+        },
+        {
+          "date": "2026-12-02",
+          "wanshou": 0.3275,
+          "yield7d_pct": 1.22
+        },
+        {
+          "date": "2026-12-03",
+          "wanshou": 0.3259,
+          "yield7d_pct": 1.22
+        },
+        {
+          "date": "2026-12-04",
+          "wanshou": 0.3252,
+          "yield7d_pct": 1.21
+        },
+        {
+          "date": "2026-12-05",
+          "wanshou": 0.3251,
+          "yield7d_pct": 1.21
+        },
+        {
+          "date": "2026-12-06",
+          "wanshou": 0.3251,
+          "yield7d_pct": 1.2
+        },
+        {
+          "date": "2026-12-07",
+          "wanshou": 0.3262,
+          "yield7d_pct": 1.2
+        },
+        {
+          "date": "2026-12-08",
+          "wanshou": 0.327,
+          "yield7d_pct": 1.2
+        },
+        {
+          "date": "2026-12-09",
+          "wanshou": 0.3245,
+          "yield7d_pct": 1.2
+        },
+        {
+          "date": "2026-12-10",
+          "wanshou": 0.3239,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-11",
+          "wanshou": 0.324,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-12",
+          "wanshou": 0.324,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-13",
+          "wanshou": 0.324,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-14",
+          "wanshou": 0.3236,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-15",
+          "wanshou": 0.3245,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-16",
+          "wanshou": 0.3264,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-17",
+          "wanshou": 0.3227,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-18",
+          "wanshou": 0.3231,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-19",
+          "wanshou": 0.3232,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-20",
+          "wanshou": 0.3232,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-21",
+          "wanshou": 0.3261,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-22",
+          "wanshou": 0.322,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-23",
+          "wanshou": 0.3245,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.3215,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.3191,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.3173,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.3173,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.3228,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.3201,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.3226,
+          "yield7d_pct": 1.18
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXJXBGS2023060205",
+      "recent_income_tail": [
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.3215,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.3191,
+          "yield7d_pct": 1.1900000000000002
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.3173,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.3173,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.3228,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.3201,
+          "yield7d_pct": 1.18
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.3226,
+          "yield7d_pct": 1.18
+        }
+      ]
+    },
+    {
+      "id": "ccb:JXJXBGS2026031283",
+      "provider_key": "ccb:JXJXBGS2026031283",
+      "asset_type": "bank_wealth",
+      "asset_label": "银行理财",
+      "name": "建信理财建信宝现金管理类产品83号",
+      "manager_org": "建信理财有限责任公司",
+      "channel_org": "建设银行",
+      "share_code": "JXJXBGS2026031283",
+      "fund_code": "",
+      "reg_code": "",
+      "secid": "",
+      "external_id": "0JH",
+      "provider": "ccb",
+      "unit_kind": "income",
+      "term_text": "",
+      "confirm_t": 1,
+      "risk_level": "",
+      "currency": "CNY",
+      "watchlisted": true,
+      "meta": {
+        "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXJXBGS2026031283",
+        "unit_kind": "income",
+        "manager_short": "建信理财",
+        "sub_type": "07",
+        "market_id": "0JH",
+        "agency_id": "005",
+        "income_disclosed": true
+      },
+      "updated_at": "2027-01-01 13:58:13",
+      "uid": "ccb:JXJXBGS2026031283",
+      "metrics": {
+        "as_of": "2026-12-30",
+        "stale_days": 2,
+        "wanshou": 0.0,
+        "yield7d_pct": null,
+        "avg7_wanshou": 0.0,
+        "avg14_wanshou": 0.0,
+        "zero_days_month": 0,
+        "negative_days_month": 0,
+        "zero_days_7d": 7
+      },
+      "series": [
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        }
+      ],
+      "recent_estimates": [],
+      "top10_holdings": [],
+      "top10_quarter": null,
+      "own_top10_estimate": null,
+      "income_disclosed": true,
+      "extra_metrics": {},
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXJXBGS2026031283",
+      "recent_income_tail": [
+        {
+          "date": "2026-12-24",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-25",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-26",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-27",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-28",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-29",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        },
+        {
+          "date": "2026-12-30",
+          "wanshou": 0.0,
+          "yield7d_pct": null
+        }
+      ]
+    },
+    {
       "id": "ccb:JXHZRSJSGS072602A",
       "provider_key": "ccb:JXHZRSJSGS072602A",
       "asset_type": "bank_wealth",
@@ -3299,24 +4508,20 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:36:46",
+      "updated_at": "2027-01-01 13:58:20",
       "uid": "ccb:JXHZRSJSGS072602A",
       "metrics": {
-        "as_of": "2026-12-30",
-        "stale_days": 2,
-        "unit_nav": 1.032993,
-        "nav_change_pct": -0.01268,
-        "chg_7d_pct": -0.019,
-        "ann_7d_simple_pct": -1.3848,
-        "chg_30d_pct": -0.1763,
-        "ann_30d_simple_pct": -2.2977,
-        "drawdown_60d_pct": -0.4363
+        "as_of": "2026-12-31",
+        "stale_days": 1,
+        "unit_nav": 1.032946,
+        "nav_change_pct": -0.00455,
+        "chg_7d_pct": -0.0235,
+        "ann_7d_simple_pct": -1.4308,
+        "chg_30d_pct": -0.1808,
+        "ann_30d_simple_pct": -2.2756,
+        "drawdown_60d_pct": -0.4409
       },
       "series": [
-        {
-          "date": "2026-10-02",
-          "unit_nav": 1.036214
-        },
         {
           "date": "2026-10-03",
           "unit_nav": 1.036264
@@ -3672,6 +4877,10 @@
         {
           "date": "2026-12-30",
           "unit_nav": 1.032993
+        },
+        {
+          "date": "2026-12-31",
+          "unit_nav": 1.032946
         }
       ],
       "recent_estimates": [],
@@ -3683,14 +4892,14 @@
       "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHZRSJSGS072602A"
     },
     {
-      "id": "ccb:JXHYARFR250707001",
-      "provider_key": "ccb:JXHYARFR250707001",
+      "id": "ccb:JXHYARWL24071701A",
+      "provider_key": "ccb:JXHYARWL24071701A",
       "asset_type": "bank_wealth",
       "asset_label": "银行理财",
-      "name": "恒赢（稳利）法人版固收类（按日）周期型开放式产品第1期（代销建信理财）",
+      "name": "恒赢稳利周期型开放第1期A-自选到期日(代销建信理财）",
       "manager_org": "建信理财有限责任公司",
       "channel_org": "建设银行",
-      "share_code": "JXHYARFR250707001",
+      "share_code": "JXHYARWL24071701A",
       "fund_code": "",
       "reg_code": "",
       "secid": "",
@@ -3703,7 +4912,7 @@
       "currency": "CNY",
       "watchlisted": true,
       "meta": {
-        "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHYARFR250707001",
+        "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHYARWL24071701A",
         "unit_kind": "nav",
         "manager_short": "建信理财",
         "sub_type": "05",
@@ -3711,379 +4920,379 @@
         "agency_id": "005",
         "income_disclosed": true
       },
-      "updated_at": "2027-01-01 13:36:52",
-      "uid": "ccb:JXHYARFR250707001",
+      "updated_at": "2027-01-01 13:58:26",
+      "uid": "ccb:JXHYARWL24071701A",
       "metrics": {
         "as_of": "2026-12-31",
         "stale_days": 1,
-        "unit_nav": 1.025141,
-        "nav_change_pct": 0.003414,
-        "chg_7d_pct": 0.0206,
-        "ann_7d_simple_pct": 1.2524,
-        "chg_30d_pct": 0.1192,
-        "ann_30d_simple_pct": 1.5009,
-        "drawdown_60d_pct": -0.0025
+        "unit_nav": 1.03538,
+        "nav_change_pct": 0.002318,
+        "chg_7d_pct": 0.0151,
+        "ann_7d_simple_pct": 0.9167,
+        "chg_30d_pct": 0.0319,
+        "ann_30d_simple_pct": 0.4013,
+        "drawdown_60d_pct": -0.0563
       },
       "series": [
         {
           "date": "2026-10-03",
-          "unit_nav": 1.021183
+          "unit_nav": 1.034057
         },
         {
           "date": "2026-10-04",
-          "unit_nav": 1.021216
+          "unit_nav": 1.034084
         },
         {
           "date": "2026-10-05",
-          "unit_nav": 1.021253
+          "unit_nav": 1.034112
         },
         {
           "date": "2026-10-06",
-          "unit_nav": 1.02129
+          "unit_nav": 1.034139
         },
         {
           "date": "2026-10-07",
-          "unit_nav": 1.021326
+          "unit_nav": 1.034167
         },
         {
           "date": "2026-10-08",
-          "unit_nav": 1.021347
+          "unit_nav": 1.03417
         },
         {
           "date": "2026-10-09",
-          "unit_nav": 1.021498
+          "unit_nav": 1.034234
         },
         {
           "date": "2026-10-10",
-          "unit_nav": 1.021554
+          "unit_nav": 1.034266
         },
         {
           "date": "2026-10-11",
-          "unit_nav": 1.02159
+          "unit_nav": 1.034294
         },
         {
           "date": "2026-10-12",
-          "unit_nav": 1.021745
+          "unit_nav": 1.034344
         },
         {
           "date": "2026-10-13",
-          "unit_nav": 1.021788
+          "unit_nav": 1.034383
         },
         {
           "date": "2026-10-14",
-          "unit_nav": 1.021829
+          "unit_nav": 1.034407
         },
         {
           "date": "2026-10-15",
-          "unit_nav": 1.021872
+          "unit_nav": 1.034375
         },
         {
           "date": "2026-10-16",
-          "unit_nav": 1.021905
+          "unit_nav": 1.034445
         },
         {
           "date": "2026-10-17",
-          "unit_nav": 1.021941
+          "unit_nav": 1.034472
         },
         {
           "date": "2026-10-18",
-          "unit_nav": 1.021976
+          "unit_nav": 1.034499
         },
         {
           "date": "2026-10-19",
-          "unit_nav": 1.02201
+          "unit_nav": 1.034528
         },
         {
           "date": "2026-10-20",
-          "unit_nav": 1.022138
+          "unit_nav": 1.034647
         },
         {
           "date": "2026-10-21",
-          "unit_nav": 1.022177
+          "unit_nav": 1.034687
         },
         {
           "date": "2026-10-22",
-          "unit_nav": 1.022211
+          "unit_nav": 1.034691
         },
         {
           "date": "2026-10-23",
-          "unit_nav": 1.022248
+          "unit_nav": 1.034743
         },
         {
           "date": "2026-10-24",
-          "unit_nav": 1.022281
+          "unit_nav": 1.034771
         },
         {
           "date": "2026-10-25",
-          "unit_nav": 1.022317
+          "unit_nav": 1.034799
         },
         {
           "date": "2026-10-26",
-          "unit_nav": 1.022347
+          "unit_nav": 1.034831
         },
         {
           "date": "2026-10-27",
-          "unit_nav": 1.022389
+          "unit_nav": 1.034895
         },
         {
           "date": "2026-10-28",
-          "unit_nav": 1.022426
+          "unit_nav": 1.034924
         },
         {
           "date": "2026-10-29",
-          "unit_nav": 1.02259
+          "unit_nav": 1.034916
         },
         {
           "date": "2026-10-30",
-          "unit_nav": 1.022534
+          "unit_nav": 1.034599
         },
         {
           "date": "2026-10-31",
-          "unit_nav": 1.022564
+          "unit_nav": 1.034629
         },
         {
           "date": "2026-11-01",
-          "unit_nav": 1.022596
+          "unit_nav": 1.034659
         },
         {
           "date": "2026-11-02",
-          "unit_nav": 1.022594
+          "unit_nav": 1.034603
         },
         {
           "date": "2026-11-03",
-          "unit_nav": 1.022661
+          "unit_nav": 1.034746
         },
         {
           "date": "2026-11-04",
-          "unit_nav": 1.022717
+          "unit_nav": 1.034952
         },
         {
           "date": "2026-11-05",
-          "unit_nav": 1.022762
+          "unit_nav": 1.035021
         },
         {
           "date": "2026-11-06",
-          "unit_nav": 1.022876
+          "unit_nav": 1.035046
         },
         {
           "date": "2026-11-07",
-          "unit_nav": 1.022913
+          "unit_nav": 1.035077
         },
         {
           "date": "2026-11-08",
-          "unit_nav": 1.022947
+          "unit_nav": 1.035108
         },
         {
           "date": "2026-11-09",
-          "unit_nav": 1.022976
+          "unit_nav": 1.035135
         },
         {
           "date": "2026-11-10",
-          "unit_nav": 1.023001
+          "unit_nav": 1.035115
         },
         {
           "date": "2026-11-11",
-          "unit_nav": 1.023016
+          "unit_nav": 1.035037
         },
         {
           "date": "2026-11-12",
-          "unit_nav": 1.023023
+          "unit_nav": 1.03496
         },
         {
           "date": "2026-11-13",
-          "unit_nav": 1.023024
+          "unit_nav": 1.034756
         },
         {
           "date": "2026-11-14",
-          "unit_nav": 1.02306
+          "unit_nav": 1.034793
         },
         {
           "date": "2026-11-15",
-          "unit_nav": 1.023099
+          "unit_nav": 1.03483
         },
         {
           "date": "2026-11-16",
-          "unit_nav": 1.023073
+          "unit_nav": 1.034552
         },
         {
           "date": "2026-11-17",
-          "unit_nav": 1.023298
+          "unit_nav": 1.034676
         },
         {
           "date": "2026-11-18",
-          "unit_nav": 1.023346
+          "unit_nav": 1.034744
         },
         {
           "date": "2026-11-19",
-          "unit_nav": 1.023399
+          "unit_nav": 1.034835
         },
         {
           "date": "2026-11-20",
-          "unit_nav": 1.023442
+          "unit_nav": 1.03486
         },
         {
           "date": "2026-11-21",
-          "unit_nav": 1.02348
+          "unit_nav": 1.034898
         },
         {
           "date": "2026-11-22",
-          "unit_nav": 1.023518
+          "unit_nav": 1.034936
         },
         {
           "date": "2026-11-23",
-          "unit_nav": 1.023547
+          "unit_nav": 1.034936
         },
         {
           "date": "2026-11-24",
-          "unit_nav": 1.023579
+          "unit_nav": 1.034929
         },
         {
           "date": "2026-11-25",
-          "unit_nav": 1.023596
+          "unit_nav": 1.034773
         },
         {
           "date": "2026-11-26",
-          "unit_nav": 1.0236
+          "unit_nav": 1.034676
         },
         {
           "date": "2026-11-27",
-          "unit_nav": 1.023598
+          "unit_nav": 1.034595
         },
         {
           "date": "2026-11-28",
-          "unit_nav": 1.023637
+          "unit_nav": 1.034633
         },
         {
           "date": "2026-11-29",
-          "unit_nav": 1.023676
+          "unit_nav": 1.03467
         },
         {
           "date": "2026-11-30",
-          "unit_nav": 1.023727
+          "unit_nav": 1.034832
         },
         {
           "date": "2026-12-01",
-          "unit_nav": 1.023878
+          "unit_nav": 1.034945
         },
         {
           "date": "2026-12-02",
-          "unit_nav": 1.02392
+          "unit_nav": 1.03505
         },
         {
           "date": "2026-12-03",
-          "unit_nav": 1.023959
+          "unit_nav": 1.035116
         },
         {
           "date": "2026-12-04",
-          "unit_nav": 1.023993
+          "unit_nav": 1.03512
         },
         {
           "date": "2026-12-05",
-          "unit_nav": 1.024029
+          "unit_nav": 1.035158
         },
         {
           "date": "2026-12-06",
-          "unit_nav": 1.024065
+          "unit_nav": 1.035196
         },
         {
           "date": "2026-12-07",
-          "unit_nav": 1.024199
+          "unit_nav": 1.035294
         },
         {
           "date": "2026-12-08",
-          "unit_nav": 1.024237
+          "unit_nav": 1.035349
         },
         {
           "date": "2026-12-09",
-          "unit_nav": 1.024272
+          "unit_nav": 1.035399
         },
         {
           "date": "2026-12-10",
-          "unit_nav": 1.024304
+          "unit_nav": 1.035432
         },
         {
           "date": "2026-12-11",
-          "unit_nav": 1.024339
+          "unit_nav": 1.035461
         },
         {
           "date": "2026-12-12",
-          "unit_nav": 1.024375
+          "unit_nav": 1.035497
         },
         {
           "date": "2026-12-13",
-          "unit_nav": 1.02441
+          "unit_nav": 1.035533
         },
         {
           "date": "2026-12-14",
-          "unit_nav": 1.024443
+          "unit_nav": 1.03554
         },
         {
           "date": "2026-12-15",
-          "unit_nav": 1.024589
+          "unit_nav": 1.035549
         },
         {
           "date": "2026-12-16",
-          "unit_nav": 1.024622
+          "unit_nav": 1.035441
         },
         {
           "date": "2026-12-17",
-          "unit_nav": 1.024651
+          "unit_nav": 1.03536
         },
         {
           "date": "2026-12-18",
-          "unit_nav": 1.024679
+          "unit_nav": 1.035101
         },
         {
           "date": "2026-12-19",
-          "unit_nav": 1.024715
+          "unit_nav": 1.035137
         },
         {
           "date": "2026-12-20",
-          "unit_nav": 1.024751
+          "unit_nav": 1.035173
         },
         {
           "date": "2026-12-21",
-          "unit_nav": 1.02478
+          "unit_nav": 1.035105
         },
         {
           "date": "2026-12-22",
-          "unit_nav": 1.02482
+          "unit_nav": 1.035175
         },
         {
           "date": "2026-12-23",
-          "unit_nav": 1.024858
+          "unit_nav": 1.035243
         },
         {
           "date": "2026-12-24",
-          "unit_nav": 1.024896
+          "unit_nav": 1.035246
         },
         {
           "date": "2026-12-25",
-          "unit_nav": 1.02493
+          "unit_nav": 1.035224
         },
         {
           "date": "2026-12-26",
-          "unit_nav": 1.024967
+          "unit_nav": 1.035263
         },
         {
           "date": "2026-12-27",
-          "unit_nav": 1.025004
+          "unit_nav": 1.035301
         },
         {
           "date": "2026-12-28",
-          "unit_nav": 1.025035
+          "unit_nav": 1.035327
         },
         {
           "date": "2026-12-29",
-          "unit_nav": 1.02507
+          "unit_nav": 1.035389
         },
         {
           "date": "2026-12-30",
-          "unit_nav": 1.025106
+          "unit_nav": 1.035356
         },
         {
           "date": "2026-12-31",
-          "unit_nav": 1.025141
+          "unit_nav": 1.03538
         }
       ],
       "recent_estimates": [],
@@ -4092,7 +5301,7 @@
       "own_top10_estimate": null,
       "income_disclosed": true,
       "extra_metrics": {},
-      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHYARFR250707001"
+      "detail_url": "https://sinfo.ccb.com/cn/finance/products/net_value/detail.html?IvsmPd_ECD=JXHYARWL24071701A"
     },
     {
       "id": "tencent:sh510300",
@@ -4115,7 +5324,7 @@
       "currency": "CNY",
       "watchlisted": true,
       "meta": {},
-      "updated_at": "2027-01-01 13:36:53",
+      "updated_at": "2027-01-01 13:58:26",
       "uid": "tencent:sh510300",
       "metrics": {
         "as_of": "2026-12-31",
@@ -4519,7 +5728,7 @@
       "currency": "CNY",
       "watchlisted": true,
       "meta": {},
-      "updated_at": "2027-01-01 13:36:53",
+      "updated_at": "2027-01-01 13:58:26",
       "uid": "tencent:sh588000",
       "metrics": {
         "as_of": "2026-12-31",
@@ -4908,61 +6117,61 @@
     {
       "provider": "tencent",
       "status": "ok",
-      "latency_ms": 152,
+      "latency_ms": 145,
       "records_count": 9,
       "source_as_of": "2026-12-31 16:15:00",
-      "checked_at": "2027-01-01 13:36:53",
+      "checked_at": "2027-01-01 13:58:27",
       "message": ""
     },
     {
       "provider": "ccb",
       "status": "ok",
-      "latency_ms": 6601,
-      "records_count": 523,
+      "latency_ms": 6547,
+      "records_count": 752,
       "source_as_of": "2026-12-31",
-      "checked_at": "2027-01-01 13:36:52",
-      "message": "建行公开渠道 nav（SubTp=05）同步 523 条，自动确认 0 笔"
+      "checked_at": "2027-01-01 13:58:26",
+      "message": "建行公开渠道 nav（SubTp=05）同步 752 条，自动确认 0 笔"
     },
     {
       "provider": "cmb",
       "status": "ok",
-      "latency_ms": 2416,
+      "latency_ms": 2400,
       "records_count": 20,
       "source_as_of": "2026-12-29",
-      "checked_at": "2027-01-01 13:35:31",
+      "checked_at": "2027-01-01 13:55:59",
       "message": "招行公开平台 nav 同步 20 条，自动确认 0 笔"
     },
     {
       "provider": "icbc",
       "status": "ok",
-      "latency_ms": 2842,
+      "latency_ms": 2998,
       "records_count": 20,
       "source_as_of": "2026-12-30",
-      "checked_at": "2027-01-01 13:35:19",
+      "checked_at": "2027-01-01 13:55:48",
       "message": "工行门户 income（tableType=0）同步 20 条，自动确认 0 笔"
     },
     {
       "provider": "bocwm",
       "status": "ok",
-      "latency_ms": 1207,
+      "latency_ms": 1190,
       "records_count": 10,
       "source_as_of": "2026-12-29",
-      "checked_at": "2027-01-01 13:35:10",
+      "checked_at": "2027-01-01 13:55:38",
       "message": "nav 同步 10 条，自动确认 0 笔"
     },
     {
       "provider": "eastmoney",
       "status": "ok",
-      "latency_ms": 1212,
+      "latency_ms": 1081,
       "records_count": 20,
       "source_as_of": "2026-12-31",
-      "checked_at": "2027-01-01 13:35:02",
+      "checked_at": "2027-01-01 13:55:30",
       "message": "SYType=，自动确认 0 笔，重仓覆盖率 100.0%"
     }
   ],
   "disclaimer": "数据来自公开披露与公开行情接口，可能存在披露滞后、估算误差或接口变动。仅供参考，不构成投资建议。",
   "repo_rates": {
-    "as_of": "2027-01-01 13:36:53",
+    "as_of": "2027-01-01 13:58:27",
     "source": "腾讯证券公开行情（收盘后显示最近收盘）",
     "items": [
       {
@@ -5093,7 +6302,7 @@
       "fail": 0
     },
     "ccb": {
-      "ok": 4,
+      "ok": 7,
       "fail": 0
     }
   }

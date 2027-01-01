@@ -1,0 +1,66 @@
+name: 同步同一份快照到 Cloudflare Pages 备用站（可选，配置后自动生效）
+
+# 设计说明（防止“备用站直连 Git 仓库读到仓库内旧 snapshot.json”）：
+# - 主工作流「发布公开观察快照到 GitHub Pages」每次成功构建后，本工作流被 workflow_run 触发；
+# - 它在 Actions 内重新执行 build_snapshot.py 或下载主工作流刚部署的产物？
+#   最稳方式：主工作流把 dist_site 作为 build artifact 上传一份普通 artifact（见 pages-snapshot.yml 的 upload-artifact 步骤），
+#   本工作流直接 download-artifact 下载**完全相同的一份 dist_site**，保证两个托管站字节级一致！
+# - 未配置 Cloudflare 凭据时（默认状态）：前置检查输出 enabled=false，后续步骤全部跳过，不会报红失败。
+
+on:
+  workflow_run:
+    workflows: ["发布公开观察快照到 GitHub Pages"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check-config:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.cfg.outputs.enabled }}
+      artifact_ready: ${{ steps.cfg.outputs.artifact_ready }}
+    steps:
+      - id: cfg
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ] && [ -n "$CF_PROJECT" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare 凭据已配置，将同步发布到项目 $CF_PROJECT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / vars.CLOUDFLARE_PAGES_PROJECT，跳过备用站同步（主站 GitHub Pages 不受影响）。"
+          fi
+          if [ "${{ github.event_name }}" = "workflow_run" ] && [ "${{ github.event.workflow_run.conclusion }}" != "success" ]; then
+            echo "artifact_ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "artifact_ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-mirror:
+    needs: check-config
+    if: needs.check-config.outputs.enabled == 'true' && needs.check-config.outputs.artifact_ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download exact dist_site artifact from main workflow
+        uses: actions/download-artifact@v4
+        with:
+          name: navpulse-dist-site
+          path: dist_site
+          run-id: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy to Cloudflare Pages via Wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: npx --yes wrangler@3 pages deploy dist_site --project-name="$CF_PROJECT" --branch=main --commit-dirty=true

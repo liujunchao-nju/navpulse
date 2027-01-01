@@ -197,12 +197,12 @@
       var needToken = ref(false), tokenInput = ref("");
 
       var navItems = [
-        { key: "overview", label: "总览", icon: ICONS.overview },
-        { key: "ledger", label: "持仓账本", icon: ICONS.ledger },
-        { key: "products", label: "选品与对比", icon: ICONS.products },
-        { key: "quota", label: "额度监控", icon: ICONS.quota },
-        { key: "signals", label: "信号与提醒", icon: ICONS.signals },
-        { key: "tools", label: "工具与数据", icon: ICONS.tools },
+        { key: "overview", label: "总览", short: "总览", icon: ICONS.overview },
+        { key: "ledger", label: "持仓账本", short: "持仓", icon: ICONS.ledger },
+        { key: "products", label: "选品与对比", short: "选品对比", icon: ICONS.products },
+        { key: "quota", label: "额度监控", short: "额度", icon: ICONS.quota },
+        { key: "signals", label: "信号与提醒", short: "提醒", icon: ICONS.signals },
+        { key: "tools", label: "工具与数据", short: "工具", icon: ICONS.tools },
       ];
       var viewTitles = {
         overview: ["资产与收益总览", "你的跨平台持仓全景、收益归属日历与最新条件信号"],
@@ -1443,6 +1443,10 @@
           syncHash();
           window.addEventListener("hashchange", syncHash);
           window.addEventListener("keydown", onKeydown);
+      window.addEventListener("beforeinstallprompt", function (ev) {
+        ev.preventDefault();
+        window.__npDeferredInstallPrompt = ev;
+      });
           safeCall("init");
           await loadAll(false);
           // 静态模式打开页面时自动本地跑一次规则（不打断，只入消息中心）
@@ -1587,7 +1591,9 @@
           var r = await Api.syncWatchlist();
           await loadAll(true);
           var ys = ysSummary.value || {};
-          pushToast("ok", (Api.mode === "live" ? "持仓净值已巡检更新" : "已重新读取最新公开快照") + "：已更新 " + (ys.updated_count || 0) + "/" + (ys.total_count || 0) + " 只，昨日收益已重算");
+          var staleWarn = !!(r && r.stale_used);
+          var baseMsg = (r && r.message) || (Api.mode === "live" ? "持仓净值已巡检更新" : "已重新读取公开快照");
+          pushToast(staleWarn ? "info" : "ok", baseMsg + "。已覆盖昨日净值 " + (ys.updated_count || 0) + "/" + (ys.total_count || 0) + " 只");
           yieldState.showDetail = true;
         } catch (e) {
           pushToast("error", "净值刷新未完成：" + (e.message || e));
@@ -1738,7 +1744,18 @@
         picker.lookupBusy = true;
         try {
           var r = await Api.ccbLookupCode(code, "建设银行");
-          if (r.ok === false) { pushToast("info", r.reason || r.message || "未查到该产品代码"); return; }
+          if (r.ok === false) {
+            pushToast("info", r.reason || r.message || "未查到该产品代码", {
+              actionLabel: mode.value === "live" ? undefined : "手动建档",
+              onAction: mode.value === "live" ? undefined : function () {
+                return Api.quickAdd(code, "建设银行", "ccb:" + code, "nav").then(function () {
+                  pushToast("ok", "已按代码 " + code + " 在本地建档并加入自选，请点击「补录净值」录入最近净值");
+                  return loadAll(true);
+                });
+              },
+            });
+            return;
+          }
           var res = r.result || r.added || {};
           pushToast("ok", r.message || ("已同步「" + (res.name || code) + "」，净值日期 " + (res.as_of || "")), {
             actionLabel: "记一笔",
@@ -1937,14 +1954,123 @@
           if (picker.channel === "ccb" && !picker.ccbCatalogLoaded) loadCcbCatalog();
         }
       });
+      var poolSeriesKeys = computed(function () {
+        var s = new Set();
+        (picker.bankPool || []).forEach(function (it) {
+          if (it.series && it.series.length >= 2) s.add(cardKeyOf(it));
+        });
+        return s;
+      });
+
       onBeforeUnmount(function () { stopCcbPolling(); });
+
+      /* ---------- 零后端账本口令备份/恢复 + PWA 添加到主屏幕引导 ---------- */
+      var isWeChat = /MicroMessenger/i.test(navigator.userAgent || "");
+      var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      var tokenState = reactive({ tab: "export", out: "", input: "", password: "", busy: false, preview: null, error: "" });
+      var _undoBeforeTokenRestore = null;
+
+      function openTokenModal(tab) {
+        tokenState.tab = tab || "export";
+        tokenState.error = ""; tokenState.preview = null;
+        modal.type = "ledgerToken"; modal.busy = false; modal.error = "";
+      }
+
+      function copyTextFallback(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+          return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; });
+        }
+        return Promise.resolve(false);
+      }
+
+      async function genLedgerTokenNow() {
+        if (tokenState.busy) return;
+        tokenState.busy = true; tokenState.error = "";
+        try {
+          var r = await Api.exportLedgerToken(tokenState.password);
+          tokenState.out = r.token;
+          var okCopy = await copyTextFallback(r.token);
+          pushToast(okCopy ? "ok" : "info", okCopy
+            ? (r.encrypted ? "加密口令已复制！记住你的密码，发到文件传输助手也只有密码才能解开" : "普通编码口令已复制（未加密，含持仓明细，请只发给自己保存）")
+            : "口令已生成。请全选下方文本框手动复制保存");
+        } catch (e) {
+          tokenState.error = "生成口令失败：" + (e.message || e);
+        } finally {
+          tokenState.busy = false;
+        }
+      }
+
+      async function copyLedgerTokenText() {
+        if (!tokenState.out) return;
+        var okCopy = await copyTextFallback(tokenState.out);
+        pushToast(okCopy ? "ok" : "info", okCopy ? "已复制到剪贴板" : "请全选文本框内容手动复制");
+      }
+
+      async function previewLedgerTokenNow() {
+        tokenState.error = ""; tokenState.preview = null;
+        if (!tokenState.input.trim()) { tokenState.error = "请先粘贴账本口令"; return; }
+        tokenState.busy = true;
+        try {
+          var r = await Api.decodeLedgerTokenPreview(tokenState.input, tokenState.password);
+          tokenState.preview = r;
+        } catch (e) {
+          tokenState.error = "口令解析失败：" + (e.message || e);
+        } finally {
+          tokenState.busy = false;
+        }
+      }
+
+      async function applyLedgerTokenNow() {
+        if (!tokenState.preview || tokenState.busy) return;
+        tokenState.busy = true; tokenState.error = "";
+        try {
+          _undoBeforeTokenRestore = (Api.mode === "snapshot" && Api.captureLocalSlice) ? Api.captureLocalSlice() : null;
+          await Api.importLedgerTokenPayload(tokenState.preview.payload);
+          await loadAll(true);
+          closeModal(true);
+          pushToast("ok", "账本已从口令恢复（流水、自选、规则已同步到本设备）", {
+            actionLabel: _undoBeforeTokenRestore ? "撤销恢复" : undefined,
+            onAction: _undoBeforeTokenRestore ? function () {
+              Api.restoreLocalSlice(_undoBeforeTokenRestore);
+              return loadAll(true).then(function () { pushToast("info", "已撤销恢复，回到恢复前的账本状态"); });
+            } : undefined,
+          });
+        } catch (e) {
+          tokenState.error = "恢复失败：" + (e.message || e);
+        } finally {
+          tokenState.busy = false;
+        }
+      }
+
+      async function installPwaNative() {
+        var ev = window.__npDeferredInstallPrompt;
+        if (ev && ev.prompt) {
+          ev.prompt();
+          try {
+            var choice = await ev.userChoice;
+            if (choice && choice.outcome === "accepted") {
+              window.__npDeferredInstallPrompt = null;
+              pushToast("ok", "已开始安装到桌面，安装后点开图标就是全屏使用");
+              return;
+            }
+          } catch (e) {}
+        }
+        tokenState.tab = "install";
+        pushToast("info", "按下方对应你手机的 3 步提示操作，1 分钟内即可放到桌面");
+      }
+
+      function openCcbQuick() {
+        go("products");
+        selectPickerChannel("ccb");
+      }
 
       return Object.assign(extraApi, {
         yieldState, ysSummary, refreshForYield,
+        tokenState, isWeChat, isIOS, openTokenModal, genLedgerTokenNow, copyLedgerTokenText, previewLedgerTokenNow, applyLedgerTokenNow, installPwaNative, openCcbQuick,
         picker, CHANNELS, filteredPoolCards, loadBankPool, selectPickerChannel, loadCcbCatalog,
         ccbChangePage, startCcbFullCatalog, lookupCcbByCode, seedPoolNow,
         compareList, compareModal, isCompared, toggleCompare, removeCompareKey, openCompareModal,
-        buyItem, addPoolCardWatch, syncPoolCard, syncCcbRowAndCompare, openDetailSafe, cardKeyOf,
+        buyItem, addPoolCardWatch, syncPoolCard, syncCcbRowAndCompare, openDetailSafe, cardKeyOf, poolSeriesKeys,
         ICONS, icon, ready, bootError, mode, view, navItems, viewTitles, theme, colorScheme, hideAmounts,
         toggleTheme, toggleColorScheme, toggleHideAmounts, go, toasts, dismissToast, runToastAction,
         ov, instruments, rules, alerts, signalsData, repoRates, logs, settings, overviewLoading, syncing, lastRefreshAt, overviewError,
@@ -2098,8 +2224,11 @@
                   <div class="card-title">核心资产概览</div>
                   <div class="card-sub">在途资金单独列出，不计入已确认市值；区间收益剔除申赎本金流动</div>
                 </div>
-                <div class="seg" role="tablist">
-                  <button v-for="p in [{k:'7',t:'近7天'},{k:'30',t:'近30天'},{k:'month',t:'本月'},{k:'year',t:'今年'}]" :key="p.k" class="seg-btn" :class="{ active: periodPreset === p.k }" @click="setPeriod(p.k)">{{ p.t }}</button>
+                <div class="inline-actions">
+                  <button class="btn btn-sm btn-ghost" title="导出账本口令防丢、恢复账本或添加到手机桌面" @click="openTokenModal('export')">备份 / 装到手机</button>
+                  <div class="seg" role="tablist">
+                    <button v-for="p in [{k:'7',t:'近7天'},{k:'30',t:'近30天'},{k:'month',t:'本月'},{k:'year',t:'今年'}]" :key="p.k" class="seg-btn" :class="{ active: periodPreset === p.k }" @click="setPeriod(p.k)">{{ p.t }}</button>
+                  </div>
                 </div>
               </div>
               <div class="card-body">
@@ -2134,21 +2263,23 @@
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
                     <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
                       <div>
-                        <div class="kpi-label">昨日净值已更新部分的收益（基准日 {{ ysSummary.expected_date }}）</div>
-                        <div class="kpi-value" style="font-size:28px" :class="trendClass(ysSummary.yesterday_settled_gain)">
+                        <div class="kpi-label">昨日（{{ ysSummary.expected_date }}）收益合计{{ ysSummary.updated_count ? '（仅含已出昨日净值的产品）' : '（昨日净值尚未披露）' }}</div>
+                        <div v-if="ysSummary.updated_count > 0" class="kpi-value" style="font-size:28px" :class="trendClass(ysSummary.yesterday_settled_gain)">
                           <AnimNumber :value="ysSummary.yesterday_settled_gain || 0" :isMoney="true" prefix="¥" signed />
                         </div>
+                        <div v-else class="kpi-value" style="font-size:24px;color:var(--text-muted,#6B7684)">等待披露</div>
                       </div>
                       <div style="border-left:1px solid rgba(127,127,127,.16);padding-left:18px">
-                        <div class="small muted">全部持仓最近一期收益合计</div>
+                        <div class="small muted">各持仓最近一期净值收益合计（参考）</div>
                         <div class="num" style="font-size:18px;font-weight:700;margin:4px 0" :class="trendClass(ysSummary.latest_gain_total)">{{ moneySigned(ysSummary.latest_gain_total) }}</div>
                         <div class="tag-row" style="margin-top:4px">
-                          <span class="badge badge-ok">已更新 {{ ysSummary.updated_count }}/{{ ysSummary.total_count }} 只</span>
-                          <span v-if="ysSummary.stale_count" class="badge badge-warn">待披露/更早净值 {{ ysSummary.stale_count }} 只</span>
+                          <span class="badge badge-ok">已出昨日 {{ ysSummary.updated_count }}/{{ ysSummary.total_count }} 只</span>
+                          <span v-if="ysSummary.stale_count" class="badge badge-warn">昨日待披露 {{ ysSummary.stale_count }} 只</span>
                         </div>
                       </div>
                     </div>
                     <div class="inline-actions">
+                      <button class="btn btn-sm btn-secondary" @click="openCcbQuick">看建行在售万份收益</button>
                       <button v-if="ysSummary.items && ysSummary.items.length" class="btn btn-sm btn-ghost" @click="yieldState.showDetail = !yieldState.showDetail">{{ yieldState.showDetail ? '收起明细' : '逐只看明细' }}</button>
                       <button class="btn btn-sm btn-primary" :disabled="yieldState.refreshing" @click="refreshForYield">{{ yieldState.refreshing ? '正在同步净值…' : '立即同步并计算昨日收益' }}</button>
                     </div>
@@ -2158,11 +2289,18 @@
                       <div v-for="it in ysSummary.items" :key="it.key" class="yield-detail-row" style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;gap:10px;border-bottom:1px solid rgba(127,127,127,.06)">
                         <div style="min-width:0">
                           <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ it.name }}</div>
-                          <div class="small muted">净值归属日 {{ it.val_date }}<span v-if="it.unit_kind === 'income'"> · 按官方万份收益估算</span><span v-else> · 按最新净值差计算</span></div>
+                          <div class="small muted" v-if="it.is_updated_to_yesterday">归属日 {{ it.target_date }}<span v-if="it.span_days > 1">（较上次净值跨 {{ it.span_days }} 天）</span><span v-if="it.unit_kind === 'income'"> · 万份收益估算</span></div>
+                          <div class="small muted" v-else>昨日净值待披露 · 最近一期归属日 {{ it.val_date }}</div>
                         </div>
                         <div style="text-align:right;flex-shrink:0">
-                          <div class="num" style="font-weight:700" :class="trendClass(it.latest_gain)">{{ moneySigned(it.latest_gain) }}</div>
-                          <span class="small" :class="it.is_updated_to_yesterday ? '' : 'badge-warn'" :style="it.is_updated_to_yesterday ? { color: '#1D8A63' } : { color: '#C8821A' }">{{ it.is_updated_to_yesterday ? '已覆盖昨日' : '净值未出到昨日' }}</span>
+                          <template v-if="it.is_updated_to_yesterday">
+                            <div class="num" style="font-weight:700" :class="trendClass(it.target_gain)">{{ moneySigned(it.target_gain) }}</div>
+                            <div class="small" style="color:#1D8A63">昨日已出</div>
+                          </template>
+                          <template v-else>
+                            <div class="num small muted" style="font-weight:600">最近一期 {{ moneySigned(it.latest_gain) }}</div>
+                            <div class="small" style="color:#C8821A">昨日待披露</div>
+                          </template>
                         </div>
                       </div>
                     </div>
@@ -2548,7 +2686,7 @@
                     <div style="width:100%">
                       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
                         <div>
-                          当前精选池已加载 <strong>{{ picker.ccbState.cached_count || picker.ccbItems.length }}</strong> 只
+                          当前已收录去重后产品 <strong>{{ picker.ccbState.cached_count || picker.ccbItems.length }}</strong> 只
                           <span v-if="picker.ccbState.total_reported">（建行官网披露目录共约 <strong>{{ picker.ccbState.total_reported }}</strong> 只，含建信理财及建行代销的各家产品）</span>
                         </div>
                         <button v-if="mode === 'live'" class="btn btn-sm btn-secondary" :disabled="(picker.ccbState || {}).running" @click="startCcbFullCatalog">
@@ -2580,8 +2718,8 @@
                   <div class="ccb-code-lookup" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(127,127,127,.04);margin-bottom:12px">
                     <span class="small muted">知道 17 位产品代码？</span>
                     <input class="input mono" v-model="picker.codeLookup" placeholder="如 JXFXZDCY30D070302" style="flex:1;min-width:190px;max-width:320px" @keyup.enter="lookupCcbByCode" />
-                    <button class="btn btn-sm btn-primary" :disabled="picker.lookupBusy" @click="lookupCcbByCode">{{ picker.lookupBusy ? '查询同步中…' : '按代码秒查并同步曲线' }}</button>
-                    <span class="small muted">（建行 App 产品详情页可查看该代码）</span>
+                    <button class="btn btn-sm btn-primary" :disabled="picker.lookupBusy" @click="lookupCcbByCode">{{ picker.lookupBusy ? '查询中…' : (mode === 'live' ? '按代码秒查并同步曲线' : '查询代码是否在精选池') }}</button>
+                    <span class="small muted">{{ mode === 'live' ? '（实时模式直接拉历史曲线）' : '（未收录可手动建档后补净值）' }}</span>
                   </div>
 
                   <div v-if="picker.ccbLoading" class="loading-line" style="position:relative;margin-bottom:8px"></div>
@@ -2603,6 +2741,7 @@
                             <div style="font-weight:600">{{ row.name }}</div>
                             <div class="small muted">
                               <span class="badge" :class="row.unit_kind === 'income' ? 'badge-blue' : 'badge-neutral'" style="margin-right:4px">{{ row.unit_kind === 'income' ? '万份收益' : '净值型' }}</span>
+                              <span class="badge" :class="poolSeriesKeys.has('ccb:' + row.product_code) ? 'badge-ok' : 'badge-neutral'" style="margin-right:4px;font-size:10px">{{ poolSeriesKeys.has('ccb:' + row.product_code) ? '曲线已收录' : '目录时点值' }}</span>
                               {{ row.manager_short }} · <span class="mono">{{ row.product_code }}</span>
                             </div>
                           </td>
@@ -3313,7 +3452,7 @@
       <nav class="mobile-nav" aria-label="移动端主导航">
         <button v-for="n in navItems" :key="n.key" class="nav-item" :class="{ active: view === n.key }" @click="go(n.key)">
           <span class="nav-icon" v-html="icon(n.key)"></span>
-          <span style="font-size:11px">{{ n.label.slice(0, 4) }}</span>
+          <span style="font-size:11px;white-space:nowrap">{{ n.short || n.label }}</span>
         </button>
       </nav>
     </div>
@@ -3619,6 +3758,94 @@
           <div class="modal-foot card-foot" style="padding:12px 18px;display:flex;justify-content:flex-end;gap:8px">
             <button class="btn btn-ghost" :disabled="modal.busy" @click="closeModal" autofocus>先不操作</button>
             <button class="btn btn-danger" :disabled="modal.busy" @click="runDanger">{{ modal.busy ? '处理中…' : dangerForm.confirmText }}</button>
+          </div>
+        </div>
+
+        <!-- 账本口令备份/恢复 与 添加到手机桌面 -->
+        <div v-else-if="modal.type === 'ledgerToken'" class="modal-card" style="max-width:620px;width:min(620px,96vw)">
+          <div class="modal-head card-head">
+            <div>
+              <div class="card-title">账本备份、换机恢复与手机桌面</div>
+              <div class="card-sub">账本口令不经过任何服务器，可直接发微信「文件传输助手」保存</div>
+            </div>
+            <button class="icon-btn" :disabled="tokenState.busy" aria-label="关闭" @click="closeModal"><span v-html="ICONS.close"></span></button>
+          </div>
+          <div class="modal-body card-body">
+            <div class="seg" style="margin-bottom:14px;display:flex;flex-wrap:wrap">
+              <button class="seg-btn" :class="{ active: tokenState.tab === 'export' }" @click="tokenState.tab = 'export'">1. 复制账本口令</button>
+              <button class="seg-btn" :class="{ active: tokenState.tab === 'import' }" @click="tokenState.tab = 'import'">2. 粘贴口令恢复</button>
+              <button class="seg-btn" :class="{ active: tokenState.tab === 'install' }" @click="tokenState.tab = 'install'">3. 添加到手机桌面</button>
+            </div>
+
+            <div v-if="tokenState.tab === 'export'">
+              <p class="small muted" style="line-height:1.7">你的持仓和提醒规则只存在当前这台设备的浏览器里。生成口令后<strong>粘贴到微信「文件传输助手」或收藏</strong>：换手机、清理缓存或换浏览器后，在新设备粘贴回来即可恢复。</p>
+              <div class="form-item" style="margin-bottom:10px">
+                <label>设置备份密码（强烈建议填；填了才真加密）</label>
+                <input class="input" type="password" v-model="tokenState.password" placeholder="不填则为普通编码（不含加密），填密码则 AES-GCM 加密" autocomplete="new-password" />
+              </div>
+              <div v-if="!tokenState.password" class="banner-note warn small" style="margin-bottom:10px">
+                未填密码时口令只是压缩编码（Base64），懂技术的人能解开看到持仓金额，请只发给自己；填密码后生成 NPE1. 加密口令，忘记密码无法找回。
+              </div>
+              <div class="inline-actions" style="margin-bottom:12px">
+                <button class="btn btn-primary" :disabled="tokenState.busy" @click="genLedgerTokenNow">{{ tokenState.busy ? '正在打包…' : '生成并自动复制口令' }}</button>
+                <button v-if="tokenState.out" class="btn btn-secondary" @click="copyLedgerTokenText">再次复制</button>
+                <button class="btn btn-ghost" @click="downloadBackupJson">下载 JSON 备份文件</button>
+              </div>
+              <textarea v-if="tokenState.out" class="input mono" readonly rows="5" v-model="tokenState.out" style="width:100%;font-size:11px;word-break:break-all" @focus="$event.target.select()"></textarea>
+            </div>
+
+            <div v-else-if="tokenState.tab === 'import'">
+              <p class="small muted" style="line-height:1.6">把之前保存的 <span class="mono">NPE1.</span>、<span class="mono">NP1.</span> 或 <span class="mono">NP0.</span> 口令完整粘贴到下面，先解析预览确认无误，再点恢复。</p>
+              <div class="form-item" style="margin-bottom:10px">
+                <label>备份密码（仅加密口令 NPE1. 需要填）</label>
+                <input class="input" type="password" v-model="tokenState.password" placeholder="如果是加密口令请填当时设置的密码" autocomplete="current-password" />
+              </div>
+              <textarea class="input mono" v-model="tokenState.input" rows="5" placeholder="在此粘贴 NP1. 或 NP0. 开头的账本口令" style="width:100%;font-size:12px;word-break:break-all"></textarea>
+              <div v-if="tokenState.preview" class="banner-note info" style="margin-top:10px">
+                <div>
+                  <strong>解析成功，准备恢复到本设备：</strong>
+                  <div class="small" style="margin-top:4px">导出时间：{{ tokenState.preview.summary.exportedAt }} · 流水 {{ tokenState.preview.summary.txCount }} 笔 · 自选 {{ tokenState.preview.summary.watchCount }} 项 · 提醒规则 {{ tokenState.preview.summary.ruleCount }} 条 · 解压后 {{ tokenState.preview.summary.sizeKb }} KB</div>
+                  <div class="small" style="margin-top:4px">恢复会覆盖当前浏览器账本；覆盖前系统已自动留档，完成后 6 秒内可点“撤销恢复”。</div>
+                </div>
+              </div>
+              <div class="inline-actions" style="margin-top:12px">
+                <button class="btn btn-secondary" :disabled="tokenState.busy" @click="previewLedgerTokenNow">{{ tokenState.busy && !tokenState.preview ? '解析中…' : '1. 解析预览' }}</button>
+                <button class="btn btn-primary" :disabled="!tokenState.preview || tokenState.busy" @click="applyLedgerTokenNow">2. 确认恢复到本设备</button>
+              </div>
+            </div>
+
+            <div v-else>
+              <div v-if="isWeChat" class="banner-note warn" style="margin-bottom:12px">
+                <div>
+                  <strong>你正在微信内置浏览器里打开：</strong>微信里不能直接“添加到桌面”时，请先点右上角 <strong>···</strong> → 选择<strong>「在浏览器打开」</strong>{{ isIOS ? '（iPhone 选 Safari）' : '' }}，再按下面步骤放桌面。
+                </div>
+              </div>
+              <button class="btn btn-primary btn-sm" style="margin-bottom:12px" @click="installPwaNative">尝试一键安装到桌面（支持的浏览器直接弹窗）</button>
+              <div class="form-grid">
+                <div style="padding:12px;border-radius:10px;background:rgba(127,127,127,.04)">
+                  <div style="font-weight:700;margin-bottom:6px">iPhone（iOS）</div>
+                  <ol class="small muted" style="padding-left:18px;margin:0;line-height:1.8">
+                    <li>用 <strong>Safari</strong> 打开本链接</li>
+                    <li>点底部中间的 <strong>分享</strong> 图标（方框向上箭头）</li>
+                    <li>向下找并点 <strong>「添加到主屏幕」</strong> → 右上角「添加」</li>
+                  </ol>
+                </div>
+                <div style="padding:12px;border-radius:10px;background:rgba(127,127,127,.04)">
+                  <div style="font-weight:700;margin-bottom:6px">安卓手机（Android）</div>
+                  <ol class="small muted" style="padding-left:18px;margin:0;line-height:1.8">
+                    <li>用系统自带浏览器或 <strong>Chrome</strong> 打开本链接</li>
+                    <li>点右上角 <strong>⋮（三个点）</strong> 菜单</li>
+                    <li>点 <strong>「添加到主屏幕」/「安装应用」</strong> 并确认</li>
+                  </ol>
+                </div>
+              </div>
+              <div class="small" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(44,75,117,.06);line-height:1.7">
+                <div>加到桌面后点开就是独立全屏界面（无地址栏），网站部署在云端，<strong>别人的电脑关机也能正常打开</strong>；有网时每次自动拉最新净值，没网时也能打开本地账本。</div>
+                <div style="margin-top:4px;color:#8A5A12"><strong>iPhone 小提醒：</strong>从主屏幕图标打开后属于独立的 App 存储空间，如果你在 Safari 浏览器里已经记过账，切到桌面图标打开后可到「备份 / 装到手机 → 粘贴口令恢复」把账本无缝搬过来（反向也一样）。</div>
+              </div>
+            </div>
+
+            <div v-if="tokenState.error" class="field-error" style="color:#C8372D;margin-top:10px">{{ tokenState.error }}</div>
           </div>
         </div>
 

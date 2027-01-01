@@ -69,6 +69,47 @@ python run_local.py
 > 本仓库已启用在线公开门户：**https://liujunchao-nju.github.io/navpulse/**（自动读取上面工作流每天多次更新的公开快照，不含任何个人持仓）。
 
 > 海外 GitHub Actions IP 访问部分银行官网可能遇到地域网络波动或 WAF 限流；工作流已通过低频率、重试与上次成功快照回退机制尽量保证页面可用，卡片上的“净值归属日”始终如实反映数据时点。
+>
+> 时区与缓存说明：Actions 容器默认 UTC 时区，因此 `generated_at` 与逆回购时点已统一显式转为北京时间（UTC+8）输出。手动刷新与前端联网优先请求使用 `cache: "no-store"`，规避 GitHub Pages 默认 `max-age=600` 缓存窗口导致的旧数据滞留。若公开仓库连续 60 天无任何活动，GitHub 可能自动暂停定时工作流，届时在 Actions 页面手动重新启用或推送一次提交即可恢复。
+
+## 免费部署平台对比与备用站方案（含实测结果）
+
+| 方案 | 免备案固定长期入口 | 大陆直连实测/风险 | 结论 |
+|---|---|---|---|
+| **GitHub Pages**（主站） | `*.github.io/<仓库>` 子域免费免备案；公开仓库 Actions 免费 | 2027-01-01 本机（南京，不走代理）实测 HTTP 200，总耗时约 **0.79 秒**；跨境线路在其他运营商/时段可能波动 | **当前首选主站，已在运行** |
+| **Cloudflare Pages**（可选备用站） | `*.pages.dev` 子域免备案，Free 每月 500 次构建 | 跨境线路需按当地运营商实测 | **已备好镜像工作流**（见下） |
+| **EdgeOne Pages** | **默认二级域名有限制**：含大陆加速时默认域名只给 **3 小时 `eo_token` 限时预览**，绑定长期自定义域名需 **ICP 备案**；不含大陆区域默认域名对大陆返回 401 | 长期免备案个人固定入口不友好 | 仅建议愿意备案自有域名后采用 |
+| **Vercel** | 默认 `*.vercel.app` 免备案 | 本机直连实测 `swr.vercel.app` **20 秒连接超时**；且 Hobby 版 Cron 每天最多 1 次、非商业用途限制 | 不推荐作为无梯子用户入口 |
+| 国内 OSS/COS 静态托管 | 绑自定义域名且使用国内节点需 **ICP 备案**，流量/请求按量计费 | 国内访问最快最稳 | 未来愿意花几十元/年买域名并备案时考虑 |
+
+**一键开启 Cloudflare Pages 备用站（同一份产物双站发布）：**
+`.github/workflows/mirror-cloudflare.yml` 会在主工作流成功完成后触发，直接下载主工作流上传的同一份 `dist_site` 产物（`navpulse-dist-site`）用 Wrangler 部署到 Cloudflare Pages，**杜绝备用站读到仓库里旧 JSON 的问题**。默认未配置凭据时自动安全跳过、不报错。启用方法：
+1. 在 Cloudflare 创建一个 Direct Upload 类型的 Pages 项目（例如 `navpulse`），准备一个具备 Pages 编辑权限的 API Token 和 Account ID。
+2. 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 添加 Secrets：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`；并在同页 **Variables** 添加 `CLOUDFLARE_PAGES_PROJECT`（填项目名）。
+
+## 为什么现阶段不做微信小程序（官方规则核实）
+
+- **个人主体无金融类目**：微信官方[开放的服务类目](https://developers.weixin.qq.com/miniprogram/product/material/)中，“金融业”（银行、信托、公募基金等）仅列在**非个人主体**下且要求金融许可证等资质；个人主体开放列表（工具、生活服务等）不含金融业。
+- **不能用“工具/记账”类目挂理财或 web-view 套壳**：微信[运营规范 2.5.7](https://developers.weixin.qq.com/miniprogram/product/)明确处罚“主体未开放类目/服务类目不符”（可封禁能力直至下架）；[web-view 组件](https://developers.weixin.qq.com/miniprogram/dev/component/web-view.html)官方明确**个人类型小程序暂不支持**（套壳路线走不通）。
+- **网络与备案硬约束**：`wx.request` 要求 HTTPS + **已 ICP 备案**域名并配置在小程序后台合法域名中（GitHub Pages 默认域无法直接满足），小程序本身还需完成工信部小程序备案。
+- 结论：**走 PWA 手机网页（浏览器打开 → 添加到主屏幕）**，零金融类目审批、免备案即可固定链接、持仓只留用户手机本地。
+
+## 手机端 PWA 使用与隐私防丢设计
+
+- **添加到主屏幕（像 App 一样）**：已内置 `manifest.webmanifest`、192/512/maskable 图标、iOS `apple-touch-icon` 与独立窗口 meta，以及“联网优先、仅断网回退”的安全版 Service Worker（`sw.js`）：
+  - 在线时 HTML、`app.js` 和 `data/snapshot.json` 永远向网络重新拉取（`no-store`），绝不让离线缓存把旧净值冒充新数据；断网时才回退缓存外壳和上次快照，保证仍能打开查看本地账本。
+  - **iPhone**：微信里点右上角 `···` → 在 Safari 打开 → 底部「分享」→「添加到主屏幕」。**iOS 主屏幕 WebApp 与 Safari 的 `localStorage` 相互独立**，先在桌面图标打开再记第一笔最省心；若已在 Safari 记过账，用“账本口令”在两处搬一次即可。
+  - **安卓 Chrome**：菜单 →「添加到主屏幕 / 安装应用」。应用内「备份 / 装到手机」按钮已内置图文引导与原生安装提示调用。
+- **账本只存在本地、不上传服务器**：静态模式下个人流水/持仓只写当前设备 `localStorage`（iOS 主屏幕 WebApp 的第一方域名还豁免 Safari ITP 对浏览器 7 天无交互脚本存储的清理规则，但清理数据或换机仍需备份）。
+- **跨手机/防丢“账本口令”**：总览页右上角「备份 / 装到手机」支持：
+  - 填密码生成 `NPE1.` 真加密口令（WebCrypto PBKDF2-SHA256 10 万次 + AES-GCM-256，具备密文完整性认证，错密码或篡改字节一律解密失败）；
+  - 不填密码时生成 `NP1.` gzip 压缩编码口令（界面明确提示“编码非加密”）；
+  - 复制到微信「文件传输助手」保存，在新手机粘贴 → 解析预览流水/自选/规则条数 → 确认恢复（覆盖前自动留档，完成后 6 秒内可一键撤销）。
+
+## 可选的主动提醒（无需自建服务器）
+
+- **公开披露更新提醒（Stage 1，已内置）**：在仓库 Secrets 配置 `SERVERCHAN_SENDKEY`（Server酱官网扫码绑定微信服务号即可免费获取），工作流每次更新快照后由 `scripts/notify_public_update.py` 比对公开产品的净值归属日，若有新披露则推送一条“有 N 只关注产品更新净值，点击查看昨日收益”消息（**只比对公开日期，不上传个人持仓金额**）。未配置 Secret 时自动跳过。
+- **个人精确收益推送（Stage 2，本机模式）**：在本机常开的 FastAPI 后端里，账本在本地 SQLite，可配置 SMTP 邮件、企业微信 webhook 或 ntfy 推送精确金额（需在 `工具与数据` 里点「发送测试消息」验证）。纯静态 PWA 在手机系统限制下无法保证关屏后定时后台执行。
 
 ## 测试与质量门禁
 

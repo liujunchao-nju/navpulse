@@ -293,6 +293,16 @@
 }
 
 @media (max-width: 768px) {
+  .mobile-nav {
+    display: flex !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mobile-nav .nav-item {
+    flex: 1 0 auto;
+    min-width: 58px;
+    white-space: nowrap;
+  }
   .compare-tray {
     bottom: 74px;
     width: calc(100vw - 20px);

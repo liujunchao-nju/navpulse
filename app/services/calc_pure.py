@@ -245,7 +245,7 @@ def _daily_timeline_for_group(inst: dict, t_list: list[dict], b_list: list[dict]
 
 
 def _yesterday_summary(positions: list[dict], pos_daily_info: dict, anchor: date) -> dict:
-    """最近一期已披露收益汇总：按昨日日期为基准区分“已披露至昨日”与“仍待披露”持仓。"""
+    """昨日收益严格按目标昨日日期取数（净值归属日==昨日才计入昨日合计），最近一期收益另列供参考。"""
     expected_iso = (anchor - timedelta(days=1)).isoformat()
     items = []
     for p in positions:
@@ -256,20 +256,23 @@ def _yesterday_summary(positions: list[dict], pos_daily_info: dict, anchor: date
         if not vd:
             continue
         g = float(info.get("gain") or 0.0)
-        up = vd >= expected_iso
+        up = bool(info.get("has_target"))
+        tg = round(float(info.get("target_gain") or 0.0), 2) if up else None
         items.append({
             "key": p["key"], "instrument_id": p["instrument_id"], "name": p["name"],
             "unit_kind": p.get("unit_kind"), "account_name": p.get("account_name"),
-            "val_date": vd, "prev_val_date": info.get("prev_val_date"),
-            "latest_gain": round(g, 2), "is_updated_to_yesterday": bool(up),
+            "target_date": expected_iso, "val_date": vd, "prev_val_date": info.get("prev_val_date"),
+            "latest_gain": round(g, 2), "target_gain": tg, "span_days": int(info.get("span_days") or 1),
+            "is_updated_to_yesterday": up, "has_target_data": up,
             "market_value": round(float(p.get("market_value") or 0.0), 2),
         })
-    items.sort(key=lambda x: (x["val_date"], x["name"]), reverse=True)
-    settled = sum(x["latest_gain"] for x in items if x["is_updated_to_yesterday"])
+    items.sort(key=lambda x: (0 if x["is_updated_to_yesterday"] else 1, x["val_date"], x["name"]), reverse=False)
+    settled = sum(x["target_gain"] for x in items if x["target_gain"] is not None)
     total_latest = sum(x["latest_gain"] for x in items)
     up_cnt = sum(1 for x in items if x["is_updated_to_yesterday"])
     return {
         "expected_date": expected_iso,
+        "target_date": expected_iso,
         "yesterday_settled_gain": round(settled, 2),
         "latest_gain_total": round(total_latest, 2),
         "updated_count": up_cnt,
@@ -447,22 +450,42 @@ def compute_portfolio(data: dict) -> dict:
         val_dt = vd_list[-1] if vd_list else None
         prev_val_dt = vd_list[-2] if len(vd_list) >= 2 else None
         vd_iso = val_dt.isoformat() if val_dt else price_date_str
-        is_est_income = False
+        # 1) 最近一期已披露收益（单独展示，绝不混入昨日收益）
         if unit_kind == "income" and val_dt is not None:
             entry = (inst.get("income_map") or {}).get(val_dt.isoformat()) or {}
             wv = entry.get("wanshou")
-            # T+1 起息口径：以确认日早于估值日的净申购本金（申购金额-赎回金额，不低于 0）为计息基数估算当日万份收益贡献
             base_prin = sum(balance_tx_amt(t) for t in t_list if t["side"] == "BUY" and dparse(t["confirm_date"]) < val_dt) - \
                 sum(balance_tx_amt(t) for t in t_list if t["side"] == "SELL" and dparse(t["confirm_date"]) < val_dt)
             base_prin = max(0.0, base_prin)
-            if wv is not None and base_prin > 0:
-                gain_on_vd = round(base_prin * float(wv) / 10000.0, 6)
-                is_est_income = True
-            else:
-                gain_on_vd = 0.0
+            gain_on_vd = round(base_prin * float(wv) / 10000.0, 6) if (wv is not None and base_prin > 0) else 0.0
         else:
             gain_on_vd = float(by_date[val_dt]["gain"]) if (val_dt is not None and val_dt in by_date) else 0.0
-        pos_daily_info[f"{iid}:{aid}"] = {"val_date": vd_iso, "prev_val_date": prev_val_dt.isoformat() if prev_val_dt else None, "gain": gain_on_vd, "is_est": is_est_income}
+
+        # 2) 严格的“昨日目标日”收益：只有目标日确有官方净值/万份收益才计入，绝不拿今天的净值收益冒充昨日
+        target_dt = anchor - timedelta(days=1)
+        has_target = False
+        target_gain = 0.0
+        span_days = 1
+        if unit_kind == "income":
+            t_entry = (inst.get("income_map") or {}).get(target_dt.isoformat()) or {}
+            twv = t_entry.get("wanshou")
+            if twv is not None:
+                t_base = sum(balance_tx_amt(t) for t in t_list if t["side"] == "BUY" and dparse(t["confirm_date"]) < target_dt) - \
+                    sum(balance_tx_amt(t) for t in t_list if t["side"] == "SELL" and dparse(t["confirm_date"]) < target_dt)
+                target_gain = round(max(0.0, t_base) * float(twv) / 10000.0, 6)
+                has_target = True
+        else:
+            pm_raw = inst.get("price_map") or {}
+            if pm_raw.get(target_dt.isoformat()) is not None:
+                prev_cands = [dparse(k) for k, v in pm_raw.items() if v is not None and dparse(k) < target_dt]
+                if prev_cands:
+                    span_days = max(1, (target_dt - max(prev_cands)).days)
+                target_gain = float(by_date[target_dt]["gain"]) if target_dt in by_date else 0.0
+                has_target = True
+        pos_daily_info[f"{iid}:{aid}"] = {
+            "val_date": vd_iso, "prev_val_date": prev_val_dt.isoformat() if prev_val_dt else None,
+            "gain": gain_on_vd, "has_target": has_target, "target_gain": target_gain, "span_days": span_days,
+        }
         positions.append({
             "key": f"{iid}:{aid}", "instrument_id": iid, "account_id": aid,
             "account_name": acc_name if aid else "未指定账户",
