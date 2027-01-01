@@ -2135,13 +2135,15 @@
       var isWeChat = /MicroMessenger/i.test(navigator.userAgent || "");
       var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
       var tokenState = reactive({ tab: "export", out: "", input: "", password: "", busy: false, preview: null, error: "" });
-      var syncState = reactive({ endpoint: "", passphrase: "", busy: false, enabled: false, statusText: "", lastSyncAt: "", lastError: "", rev: 0 });
+      var DEFAULT_SYNC_ENDPOINT = "https://navpulse-sync-web.pages.dev";
+      var syncState = reactive({ endpoint: DEFAULT_SYNC_ENDPOINT, passphrase: "", busy: false, enabled: false, statusText: "", lastSyncAt: "", lastError: "", rev: 0 });
 
       function refreshSyncState() {
         try {
           var st = Api.syncStatus();
           syncState.enabled = !!st.enabled;
           if (st.endpoint) syncState.endpoint = st.endpoint;
+          else if (!syncState.endpoint) syncState.endpoint = DEFAULT_SYNC_ENDPOINT;
           syncState.lastSyncAt = st.lastSyncAt || "";
           syncState.lastError = st.lastError || "";
           syncState.rev = st.rev || 0;
@@ -4148,8 +4150,8 @@
                 <div>开启后：三台设备填<strong>同一个同步地址 + 同一同步口令</strong>，每次新增/删除都会在你的浏览器里<strong>先用 AES-GCM 端到端加密</strong>再上传，云端只存密文，看不到你的产品、份额和金额；其他设备打开或切回前台时自动按条目合并（不会整份覆盖丢账）。同步口令由你自设，忘记无法找回。</div>
               </div>
               <div class="form-item" style="margin-bottom:10px">
-                <label>同步服务地址（Cloudflare Worker 地址，例如 https://navpulse-sync.xxx.workers.dev）</label>
-                <input class="input mono" v-model="syncState.endpoint" placeholder="https://navpulse-sync.你的子域.workers.dev" :disabled="syncState.busy" />
+                <label>同步服务地址（已预填可用的端到端加密中继，也可改为你自己的 Worker 地址）</label>
+                <input class="input mono" v-model="syncState.endpoint" placeholder="https://navpulse-sync-web.pages.dev" :disabled="syncState.busy" />
               </div>
               <div class="form-item" style="margin-bottom:10px">
                 <label>同步口令（所有设备必须一致，至少 6 位；建议字母+数字）</label>

@@ -138,7 +138,11 @@ python scripts/e2e_browser.py           # 真实浏览器端到端与帧率测�
 
 静态公开站的个人账本默认**只存在当前浏览器本地**（`localStorage`）。要让电脑 / iPad / 手机三端自动同步，项目提供一套**零知识（端到端加密）**方案：
 
-1. 在仓库 `sync-worker/` 部署一个 Cloudflare Worker + KV（免费套餐额度对个人三端绰绰有余）：
+> **本仓库已为你部署好正式中继：`https://navpulse-sync-web.pages.dev`**（Cloudflare Pages Functions + KV，国内多数网络可直连；`*.workers.dev` 域名在国内大量网络被 DNS 污染，故实际采用 `pages.dev` 版本，代码见 `pages-sync/`，前端同步面板已默认预填该地址，你只需设一个同步口令）。
+>
+> 若想自建一个属于自己的中继，任选其一下面部署（免费额度对个人三端绰绰有余）：
+
+1. 在仓库 `sync-worker/`（或 `pages-sync/`）部署一个 Cloudflare Worker/Pages + KV（推荐 `pages-sync/`，因为 `*.pages.dev` 在部分国内网络可直连）：
    ```bash
    cd sync-worker
    npx wrangler login                       # 浏览器登录一次 Cloudflare

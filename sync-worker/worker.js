@@ -67,6 +67,10 @@ export default {
       if (!body || typeof body.doc !== "object" || body.doc === null || Array.isArray(body.doc)) {
         return jsonResponse({ error: "bad_doc" }, 400);
       }
+      const d0 = body.doc;
+      if (!(d0.v === 1 && typeof d0.salt === "string" && typeof d0.iv === "string" && typeof d0.ct === "string" && d0.ct.length > 20 && d0.ct.length < 480000)) {
+        return jsonResponse({ error: "invalid_envelope" }, 400);
+      }
       const rawDoc = JSON.stringify(body.doc);
       if (rawDoc.length > MAX_DOC_BYTES) {
         return jsonResponse({ error: "too_large", limit: MAX_DOC_BYTES }, 413);

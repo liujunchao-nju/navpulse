@@ -1,0 +1,7 @@
+name = "navpulse-sync-web"
+pages_build_output_dir = "public"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "VAULT"
+id = "15b0ad9e39b842338ae6cb4a1091fe13"
