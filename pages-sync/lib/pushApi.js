@@ -43,6 +43,191 @@ export async function getVapidKeys(env) {
   return kp;
 }
 
+const DEFAULT_DIGEST_PRIMARY = 'https://navpulse-market.pages.dev/push-digest.json';
+const DEFAULT_DIGEST_FALLBACK = 'https://liujunchao-nju.github.io/navpulse/data/shards/push-digest.json';
+
+function todayBeijingIso() {
+  const now = new Date(Date.now() + 8 * 3600 * 1000);
+  return now.toISOString().slice(0, 10);
+}
+
+function providerKeyOf(item) {
+  const code = String((item && item.code) || '');
+  const p = String((item && item.provider) || '');
+  if (!code) return '';
+  if (p === 'fund') return 'fund:' + code;
+  if (p === 'icbc' || p === 'ccb' || p === 'cmb' || p === 'bocwm') return p + ':' + code;
+  if (p === 'tencent') return 'tencent:' + code;
+  return '';
+}
+
+async function fetchStaticDigest(urls) {
+  for (const url of urls) {
+    if (!url) continue;
+    try {
+      const r = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), {
+        headers: { 'User-Agent': 'NavPulse-Notifier/2.0' },
+      });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j && j.items && typeof j.items === 'object') return { source: url, items: j.items };
+    } catch (_e) {}
+  }
+  return null;
+}
+
+async function fetchD1FallbackDigest(env, keys) {
+  const items = {};
+  for (let i = 0; i < keys.length; i += 45) {
+    const slice = keys.slice(i, i + 45);
+    const ph = slice.map(() => '?').join(',');
+    const res = await env.SYNC_DB.prepare(`SELECT provider_key, item_json FROM col_cross_section WHERE provider_key IN (${ph})`).bind(...slice).all();
+    for (const r of (res.results || [])) {
+      try {
+        const row = JSON.parse(r.item_json);
+        const nd = String(row[5] || '');
+        const valTag = row[7] !== null && row[7] !== undefined ? `w:${row[7]}` : `n:${row[6]}`;
+        items[r.provider_key] = [nd, valTag, String(row[2] || r.provider_key)];
+      } catch (_e) {}
+    }
+  }
+  return items;
+}
+
+export async function runStaticMarketNotify(env, opts = {}) {
+  if (!env || !env.SYNC_DB) return { skipped: 'db_not_bound' };
+  const vapidRow = await env.SYNC_DB.prepare('SELECT v FROM pub_config WHERE k = ?').bind('vapid').first();
+  const vapid = vapidRow && vapidRow.v ? JSON.parse(vapidRow.v) : null;
+  if (!vapid) return { skipped: 'no_vapid_key' };
+
+  const today = todayBeijingIso();
+  const limit = Math.max(1, Math.min(200, Number(opts.limit || 200)));
+  const subsRes = await env.SYNC_DB.prepare(
+    'SELECT endpoint, p256dh, auth, codes_json, seen_json FROM push_subs ORDER BY endpoint ASC LIMIT ?'
+  ).bind(limit).all();
+  const rows = subsRes.results || [];
+  if (!rows.length) return { checked: 0, notified: 0, baselineSet: 0, cleaned: 0, source: 'none' };
+
+  const urls = [
+    opts.digestUrl || env.MARKET_DIGEST_URL || DEFAULT_DIGEST_PRIMARY,
+    opts.fallbackDigestUrl || DEFAULT_DIGEST_FALLBACK,
+  ];
+  let digest = await fetchStaticDigest(urls);
+  let digestSource = digest ? digest.source : '';
+  let digestItems = digest ? digest.items : null;
+
+  if (!digestItems && opts.allowD1Fallback) {
+    const allKeys = new Set();
+    for (const s of rows) {
+      try {
+        for (const c of JSON.parse(s.codes_json || '[]')) {
+          const pk = providerKeyOf(c);
+          if (pk) allKeys.add(pk);
+        }
+      } catch (_e) {}
+    }
+    if (allKeys.size) {
+      digestItems = await fetchD1FallbackDigest(env, Array.from(allKeys));
+      digestSource = 'd1_fallback';
+    }
+  }
+  if (!digestItems) return { skipped: 'digest_unavailable', checked: rows.length, notified: 0 };
+
+  let checked = 0, notified = 0, cleaned = 0, baselineSet = 0, written = 0;
+  for (const s of rows) {
+    checked++;
+    let codes = [], seen = {};
+    try { codes = JSON.parse(s.codes_json || '[]'); } catch (_e) {}
+    try { seen = JSON.parse(s.seen_json || '{}'); } catch (_e) {}
+    if (!codes.length) continue;
+
+    const keyByPk = {};
+    for (const c of codes) {
+      const pk = providerKeyOf(c);
+      if (pk) keyByPk[pk] = c.code;
+    }
+    const keys = Object.keys(keyByPk);
+    if (!keys.length) continue;
+
+    const nextSeen = Object.assign({}, seen);
+    const updates = [];
+    const isInitialBaseline = Object.keys(seen).length === 0;
+
+    for (const pk of keys) {
+      let entry = digestItems[pk];
+      if (!entry && pk.startsWith('tencent:')) {
+        const rawCode = pk.slice(8).toLowerCase();
+        if (/^\d{6}$/.test(rawCode)) {
+          entry = digestItems['tencent:sh' + rawCode] || digestItems['tencent:sz' + rawCode];
+        }
+      }
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const nd = String(entry[0] || '');
+      const valTag = String(entry[1] || '');
+      if (!nd || nd > today) continue;
+      if (/^(n:(null|undefined|NaN|0)|w:(null|undefined|NaN))$/i.test(valTag)) continue;
+      const prev = seen[pk];
+      const prevNd = typeof prev === 'string' ? prev.split('|')[0] : '';
+      if (prevNd && nd < prevNd) continue; // 备用源滞后时绝不倒退基线或误报新披露
+      const sig = `${nd}|${valTag}`;
+      nextSeen[pk] = sig;
+      if (prev !== undefined && prev !== sig) {
+        updates.push({ name: String(entry[2] || pk), nd, code: keyByPk[pk] });
+      }
+    }
+
+    const prevSeenStr = String(s.seen_json || '{}');
+    const nextSeenStr = JSON.stringify(nextSeen);
+    const subObj = { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } };
+    if (updates.length > 0) {
+      // CAS 原子认领防回调与 Cron 并发重复推送；推送失败则回滚 seen_json 供下次重试
+      if (nextSeenStr !== prevSeenStr) {
+        const claim = await env.SYNC_DB.prepare(
+          'UPDATE push_subs SET seen_json = ? WHERE endpoint = ? AND seen_json = ?'
+        ).bind(nextSeenStr, s.endpoint, prevSeenStr).run();
+        if (!claim || !claim.meta || Number(claim.meta.changes || 0) === 0) continue;
+        written++;
+      }
+      const firstName = updates[0].name.slice(0, 14);
+      const payload = {
+        title: '您关注的产品有净值更新',
+        body: `「${firstName}」${updates.length > 1 ? `等 ${updates.length} 只` : ''}已披露截至 ${updates[0].nd.slice(5)} 的新数据，点击查看昨日收益。`,
+        url: './#/today',
+        tag: 'navpulse-nav-' + Date.now().toString(36),
+      };
+      try {
+        const r = await sendWebPush(subObj, payload, vapid.publicKey, vapid.privateJwk);
+        if (r.gone) {
+          await env.SYNC_DB.prepare('DELETE FROM push_subs WHERE endpoint = ?').bind(s.endpoint).run();
+          cleaned++;
+          continue;
+        }
+        if (r.ok) {
+          notified++;
+        } else if (nextSeenStr !== prevSeenStr) {
+          await env.SYNC_DB.prepare('UPDATE push_subs SET seen_json = ? WHERE endpoint = ? AND seen_json = ?')
+            .bind(prevSeenStr, s.endpoint, nextSeenStr).run();
+        }
+      } catch (_e) {
+        if (nextSeenStr !== prevSeenStr) {
+          try {
+            await env.SYNC_DB.prepare('UPDATE push_subs SET seen_json = ? WHERE endpoint = ? AND seen_json = ?')
+              .bind(prevSeenStr, s.endpoint, nextSeenStr).run();
+          } catch (_e2) {}
+        }
+        continue;
+      }
+    } else {
+      if (isInitialBaseline) baselineSet++;
+      if (nextSeenStr !== prevSeenStr) {
+        await env.SYNC_DB.prepare('UPDATE push_subs SET seen_json = ? WHERE endpoint = ?').bind(nextSeenStr, s.endpoint).run();
+        written++;
+      }
+    }
+  }
+  return { checked, notified, baselineSet, cleaned, written, source: digestSource };
+}
+
 export async function handlePushApi(request, env) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   const url = new URL(request.url);

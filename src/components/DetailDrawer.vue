@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useApp } from '../runtime/useApp.js';
 import AppIcon from './AppIcon.vue';
 import LazyEChart from './LazyEChart.vue';
+import SegmentedControl from './SegmentedControl.vue';
 import { tierInfo, openStatusInfo, assetLabel, trendClass } from './utils.js';
 import { fmtDrawdown, pickerItemMetrics, intervalMetricRows, caliberSummary, fmtMinBuyText } from '../data/metricPresentation.js';
 import { useDismissGesture } from '../composables/useDismissGesture.js';
@@ -53,10 +54,56 @@ function cssVar(name, fallback) {
   try { return (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim() || fallback; } catch (e) { return fallback; }
 }
 
+const CURVE_WINDOWS = [
+  { label: '7天', value: '7d', days: 7, hintLabel: '近 7 天' },
+  { label: '30天', value: '30d', days: 30, hintLabel: '近 30 天' },
+  { label: '近1年', value: '1y', days: 366, hintLabel: '近 1 年' },
+];
+const curveWindow = ref('30d');
+const curveWindowOptions = CURVE_WINDOWS.map((w) => ({ label: w.label, value: w.value }));
+const hasEnoughCurve = computed(() => Array.isArray(d.value.series) && d.value.series.length >= 7);
+
+function dateToUtcMs(s) {
+  const m = String(s || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return NaN;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+const validCurveRows = computed(() => {
+  const arr = Array.isArray(d.value.series) ? d.value.series : [];
+  return arr.filter((r) => {
+    if (!r || !Number.isFinite(dateToUtcMs(r.date))) return false;
+    const v = isIncome.value ? (r.wanshou ?? r.value) : (r.unit_nav ?? r.nav ?? r.value);
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  });
+});
+
+const windowedCurve = computed(() => {
+  const all = validCurveRows.value;
+  if (!all.length) return { rows: [], hint: '' };
+  const cfg = CURVE_WINDOWS.find((w) => w.value === curveWindow.value) || CURVE_WINDOWS[1];
+  const endMs = dateToUtcMs(all[all.length - 1].date);
+  let rows = all.filter((r) => {
+    const diffDays = (endMs - dateToUtcMs(r.date)) / 86400000;
+    return diffDays >= 0 && diffDays <= cfg.days;
+  });
+  let usedFallback = false;
+  if (cfg.value === '7d' && rows.length < 2 && all.length >= 2) {
+    rows = all.slice(-Math.min(5, all.length));
+    usedFallback = true;
+  }
+  const hint = usedFallback
+    ? `近 7 天披露点不足 2 个 · 展示最近 ${rows.length} 个披露点`
+    : `${cfg.hintLabel} · ${rows.length} 个披露点`;
+  return { rows, hint };
+});
+const windowedSeries = computed(() => windowedCurve.value.rows);
+const windowedCurveHint = computed(() => windowedCurve.value.hint);
+
 const chartOption = computed(() => {
   const theme = app.state.theme; // 依赖主题触发曲线配色重算
   const dark = theme === 'dark';
-  const rows = Array.isArray(d.value.series) ? d.value.series.slice(-180) : [];
+  const rows = windowedSeries.value;
   const dates = rows.map((r) => String(r.date || '').slice(5));
   const vals = rows.map((r) => {
     if (isIncome.value) return Number(r.wanshou ?? r.value ?? 0);
@@ -69,7 +116,11 @@ const chartOption = computed(() => {
     tooltip: { trigger: 'axis', valueFormatter: (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(4)) },
     xAxis: { type: 'category', data: dates, boundaryGap: false },
     yAxis: { type: 'value', scale: true, axisLabel: { formatter: (v) => Number(v).toFixed(isIncome.value ? 2 : 4) } },
-    series: [{ name, type: 'line', data: vals, smooth: true, symbol: 'none', lineStyle: { width: 2.2, color }, itemStyle: { color }, areaStyle: { color: areaColor } }],
+    series: [{
+      name, type: 'line', data: vals, smooth: true,
+      symbol: rows.length <= 1 ? 'circle' : 'none', symbolSize: 8,
+      lineStyle: { width: 2.2, color }, itemStyle: { color }, areaStyle: { color: areaColor },
+    }],
   };
 });
 
@@ -151,7 +202,7 @@ onBeforeUnmount(() => {
             <button type="button" class="btn btn-sm" :class="comparing ? 'btn-soft' : 'btn-ghost'" @click="app.toggleCompare(d.key)">
               <AppIcon name="compare" :size="14" /> {{ comparing ? '移出对比' : '加对比' }}
             </button>
-            <button v-if="(d.data_tier || inst.data_tier) !== 'full_series'" type="button" class="btn btn-ghost btn-sm" @click="app.subscribeDetailCurve()">
+            <button v-if="(d.data_tier || inst.data_tier) !== 'full_series' && !hasEnoughCurve" type="button" class="btn btn-ghost btn-sm" @click="app.subscribeDetailCurve()">
               订阅历史曲线
             </button>
           </div>
@@ -168,9 +219,13 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="section-block" style="margin-top:18px">
-            <div class="card-sub-title">{{ isIncome ? '万份收益走势（元 / 每万份）' : '单位净值走势' }} <span class="muted small">（近 180 个披露点）</span></div>
-            <LazyEChart v-if="d.series && d.series.length" :option="chartOption" :height="230" :eager="true" />
-            <div v-else class="empty-mini">暂无本地历史曲线。{{ (d.data_tier || inst.data_tier) !== 'full_series' ? '可点击上方「订阅历史曲线」，或手工补录净值。' : '稍后刷新公开数据试试。' }}</div>
+            <div class="curve-head-row">
+              <div class="card-sub-title curve-title">{{ isIncome ? '万份收益走势（元 / 每万份）' : '单位净值走势' }}</div>
+              <SegmentedControl v-model="curveWindow" :options="curveWindowOptions" size="sm" aria-label="历史曲线窗口" />
+            </div>
+            <div v-if="windowedCurveHint" class="muted small" style="margin-bottom:8px">{{ windowedCurveHint }}</div>
+            <LazyEChart v-if="windowedSeries.length" :option="chartOption" :height="230" :eager="true" />
+            <div v-else class="empty-mini">暂无本地历史曲线。{{ !hasEnoughCurve && (d.data_tier || inst.data_tier) !== 'full_series' ? '可点击上方「订阅历史曲线」，或手工补录净值。' : '稍后刷新公开数据试试。' }}</div>
           </div>
 
           <div class="section-block" style="margin-top:18px" v-if="metricItems.length">
@@ -194,6 +249,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .drawer-mask { position: fixed; inset: 0; background: var(--mask-bg); backdrop-filter: blur(3px); z-index: 900; }
+.curve-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.curve-title { margin-bottom: 0; }
 .drawer-skeleton { display: grid; gap: 14px; padding-top: 8px; }
 .sk { border-radius: 8px; background: var(--skeleton-bg); animation: skPulse 1.2s ease-in-out infinite; }
 .sk-line { height: 18px; } .sk-box { height: 230px; }

@@ -116,10 +116,21 @@ async function handleStatus(env) {
 
 export default {
   async scheduled(event, env, ctx) {
+    if (env && env.COLLECTOR_PAUSED === '1') return;
     const p = runPump(env, { nowFn: () => Date.now(), maxWallMs: 50000, maxSubrequests: 40 }).catch((e) => {
       console.error('[collector] scheduled pump error:', e && e.stack ? e.stack : e);
     });
-    const imp = processPendingKvImport(env, 2).catch((e) => {
+    const runImp = async () => {
+      const kv = env && env.SHARDS_KV;
+      if (kv && typeof kv.get === 'function') {
+        try {
+          const until = Number(await kv.get('collector:d1_cooldown_until') || 0);
+          if (until > Date.now()) return;
+        } catch (_e) {}
+      }
+      await processPendingKvImport(env, 2);
+    };
+    const imp = runImp().catch((e) => {
       console.error('[collector] kv import error:', e && e.stack ? e.stack : e);
     });
     if (ctx && typeof ctx.waitUntil === 'function') {

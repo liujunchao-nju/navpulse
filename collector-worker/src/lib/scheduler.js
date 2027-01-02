@@ -17,7 +17,8 @@ function chunkArray(arr, size) {
 }
 
 // Scheduler top-up executed on each Cron tick. Uses KV interval gates so idle ticks cost ~2 light SQL reads.
-export async function ensurePeriodicJobs(db, nowMs) {
+export async function ensurePeriodicJobs(db, nowMs, env = null) {
+  const disableCurveBackfill = Boolean(env && env.DISABLE_CURVE_BACKFILL === '1');
   const boot = await kvGetJson(db, 'bootstrap_done', null);
   let bootstrapQueued = 0;
   if (!boot) {
@@ -163,7 +164,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
 
   // 2.2.1 建行在售全量历史曲线回填轮转（建行为主）：每 10 分钟 40 只，静态 txt 直连约 1.3 请求/只，
   // 泵预算截断时顺延不记失败；完成后每天一轮回转即增量维护。约 2~3 小时覆盖全部在售品。
-  if (gate('ccb_curve_backfill', 10 * 60 * 1000)) {
+  if (!disableCurveBackfill && gate('ccb_curve_backfill', 10 * 60 * 1000)) {
     const rows = await rotatingOpenKeys(db, 'ccb', 'cursor:ccb_curve_backfill', 40, kvWrites);
     for (const pk of rows) {
       const code = pk.slice(pk.indexOf(':') + 1);
@@ -232,7 +233,7 @@ export async function ensurePeriodicJobs(db, nowMs) {
     if (rows.length) kvWrites.push(['cursor:icbc_quote_refresh', rows[rows.length - 1].provider_key]);
   }
   // 4.1.1 工行在售全量历史曲线回填轮转（建行之后的第二优先）：每 10 分钟 30 只，约 3~4 小时覆盖全部在售品
-  if (gate('icbc_curve_backfill', 10 * 60 * 1000)) {
+  if (!disableCurveBackfill && gate('icbc_curve_backfill', 10 * 60 * 1000)) {
     const rows = await rotatingOpenKeys(db, 'icbc', 'cursor:icbc_curve_backfill', 30, kvWrites);
     for (const pk of rows) {
       const code = pk.slice(pk.indexOf(':') + 1);

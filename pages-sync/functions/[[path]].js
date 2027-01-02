@@ -6,7 +6,7 @@
  */
 
 import { serveShard } from "../lib/shardsBridge.js";
-import { handlePushApi } from "../lib/pushApi.js";
+import { handlePushApi, runStaticMarketNotify } from "../lib/pushApi.js";
 import { handleV2Api, optionsResponse, jsonResponse as v2Json } from "../lib/v2Api.js";
 
 const CORS_HEADERS = {
@@ -54,6 +54,22 @@ export async function onRequest(context) {
 
   if (pathname === "/api/push" || pathname.startsWith("/api/push/")) {
     return await handlePushApi(request, env);
+  }
+
+  if (pathname === "/internal/market-notify") {
+    if (request.method !== "POST") return v2Json({ ok: false, error: "method_not_allowed" }, 405);
+    const expected = env.PUSH_NOTIFY_SECRET || env.COLLECTOR_ADMIN_TOKEN || "";
+    if (!expected) return v2Json({ ok: false, error: "notify_secret_not_configured" }, 503);
+    const authHdr = request.headers.get("Authorization") || "";
+    const bearer = authHdr.startsWith("Bearer ") ? authHdr.slice(7).trim() : "";
+    const got = bearer || request.headers.get("X-Admin-Token") || "";
+    if (!timingSafeEqualStr(expected, got)) {
+      return v2Json({ ok: false, error: "forbidden" }, 403);
+    }
+    let body = {};
+    try { body = await request.json(); } catch (_e) {}
+    const res = await runStaticMarketNotify(env, { digestUrl: body && body.digest_url, allowD1Fallback: false });
+    return v2Json({ ok: true, result: res }, 200);
   }
 
   if (pathname === "/collector-api" || pathname.startsWith("/collector-api/")) {

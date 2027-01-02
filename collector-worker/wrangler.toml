@@ -15,5 +15,8 @@ database_id = "f8a24e26-7590-42bb-b265-814b2c56e93e"
 binding = "SHARDS_KV"
 id = "8995787ef7c0425886c2855d2add96c6"
 
+[vars]
+DISABLE_CURVE_BACKFILL = "1"
+
 [observability]
 enabled = true

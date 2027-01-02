@@ -102,6 +102,9 @@ export function computeSeriesReturns(points, unitKind = 'nav', asOfDate) {
     out.ret7d = winRet(7);
     out.ret1m = winRet(30);
     out.ret3m = winRet(90);
+    // 1 年折算年化：endDay - d <= 366 窗口内有效万份收益点数 >= 180，复利年化且 |ann| <= 300
+    const inYear = wPts.filter((p) => endDay - p.day >= 0 && endDay - p.day <= 366);
+    out.ret1y = inYear.length >= 180 ? saneAnnualized(compoundAnnualizedFromW(inYear)) : null;
     return out;
   }
 

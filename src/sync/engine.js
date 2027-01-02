@@ -437,9 +437,21 @@ export function createSyncEngine(config) {
         }
         const postBody = await postResp.json().catch(() => ({}));
         const ids = chunk.map((op) => op.op_id);
+        if (postBody && postBody.kv_deferred) {
+          // 仅暂存在 16 小时 TTL 的 KV 应急队列，绝不提前 ack 本地 outbox；跳出本轮推送等待 D1 恢复后重推
+          kvDeferredCount += ids.length;
+          const remainCount = (await storage.getOutbox()).length;
+          const deferredLastSeq = Number((await storage.getKV(kLastSeq)) || nextLastSeqCommitted || maxSeqPulled);
+          const deferredSt = emit({
+            ok: true, authorized: true, unauthorized: false, syncing: false,
+            last_seq: deferredLastSeq, last_sync_at: new Date(nowMs).toISOString(),
+            error: null, errorMessage: null, pending_count: remainCount, kv_deferred: true,
+          });
+          if (o.onStatus) { try { o.onStatus(deferredSt); } catch (e) {} }
+          return { ok: true, pulled, pushed, conflicts, kv_deferred: true, pending_count: remainCount, status: deferredSt };
+        }
         await storage.ackOutbox(ids);
         pushed += ids.length;
-        if (postBody && postBody.kv_deferred) kvDeferredCount += ids.length;
       }
 
       const remainCount = (await storage.getOutbox()).length;

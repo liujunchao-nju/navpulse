@@ -247,13 +247,38 @@ async function handleRevokeDevice(env, vaultId, targetDeviceId) {
   return jsonResponse({ error: 'would_lock_out', message: '不能吊销最后一个有效设备，否则将导致账本无法访问' }, 400);
 }
 
+const KV_SYNC_DIRTY_PREFIX = 'synq_dirty:';
+
+function timingSafeEqualAdmin(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
+async function hasKvEmergencyOps(env, vaultId) {
+  if (!env || env.SYNC_KV_FALLBACK === '0') return false;
+  const kv = env.SHARDS_KV;
+  if (!kv || typeof kv.get !== 'function' || typeof kv.list !== 'function') return false;
+  try {
+    return (await kv.get(KV_SYNC_DIRTY_PREFIX + vaultId)) === '1';
+  } catch (_e) {
+    return false;
+  }
+}
+
 async function handleHead(env, vaultId) {
+  if (await hasKvEmergencyOps(env, vaultId)) {
+    try { await flushKvOpsToD1(env, vaultId); } catch (_e) {}
+  }
   const row = await opsDb(env).prepare(
     'SELECT COALESCE(MAX(seq), 0) AS latest_seq, MAX(created_at) AS updated_at FROM syn_ops WHERE vault_id = ?'
   ).bind(vaultId).first();
   let maxKv = 0;
-  const kv = env.SHARDS_KV;
-  if (kv && typeof kv.list === 'function') {
+  if (await hasKvEmergencyOps(env, vaultId)) {
+    const kv = env.SHARDS_KV;
     try {
       const listed = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
       for (const k of (listed.keys || [])) {
@@ -300,9 +325,9 @@ async function handleGetOps(url, env, vaultId) {
   ).bind(vaultId).first();
 
   const d1Rows = Array.isArray(listRes.results) ? listRes.results : [];
-  const kv = env.SHARDS_KV;
   const kvRows = [];
-  if (kv && typeof kv.list === 'function') {
+  if (await hasKvEmergencyOps(env, vaultId)) {
+    const kv = env.SHARDS_KV;
     try {
       const listed = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
       for (const k of (listed.keys || [])) {
@@ -340,43 +365,79 @@ async function handleGetOps(url, env, vaultId) {
 async function flushKvOpsToD1(env, vaultId) {
   const kv = env.SHARDS_KV;
   if (!kv || typeof kv.list !== 'function') return;
+  if (!(await hasKvEmergencyOps(env, vaultId))) return;
   const listed = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
   const keys = (listed.keys || []).map((k) => k.name);
-  if (!keys.length) return;
+  if (!keys.length) {
+    try { await kv.delete(KV_SYNC_DIRTY_PREFIX + vaultId); } catch (_e) {}
+    return;
+  }
   const pending = [];
+  const pendingKeys = [];
   for (const key of keys) {
     try {
       const raw = await kv.get(key);
-      if (raw) pending.push(JSON.parse(raw));
+      if (raw) {
+        pending.push(JSON.parse(raw));
+        pendingKeys.push(key);
+      }
     } catch (_e) {}
   }
-  pending.sort((a, b) => Number(a.seq) - Number(b.seq));
   if (!pending.length) return;
+  pending.sort((a, b) => Number(a.seq) - Number(b.seq));
   await opsDb(env).batch(pending.map((op) => opsDb(env).prepare(
     'INSERT INTO syn_ops (vault_id, seq, op_id, device_id, entity_type, entity_id, kind, hlc, payload_enc, created_at) ' +
-    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM syn_ops WHERE vault_id = ? AND op_id = ?)'
-  ).bind(vaultId, op.seq, op.op_id, op.device_id, op.entity_type, op.entity_id, op.kind, op.hlc, op.payload_enc, op.created_at, vaultId, op.op_id)));
-  for (const key of keys) await kv.delete(key);
+    'SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ? FROM syn_ops WHERE vault_id = ? ' +
+    'ON CONFLICT(vault_id, op_id) DO NOTHING'
+  ).bind(vaultId, op.op_id, op.device_id, op.entity_type, op.entity_id, op.kind, op.hlc, op.payload_enc, op.created_at, vaultId)));
+  for (const key of pendingKeys) await kv.delete(key);
+  try {
+    const remain = await kv.list({ prefix: KV_SYNC_PREFIX + vaultId + ':' });
+    if (!(remain.keys && remain.keys.length)) {
+      await kv.delete(KV_SYNC_DIRTY_PREFIX + vaultId);
+    }
+  } catch (_e) {}
 }
 
 async function writeKvOps(env, vaultId, ops, deviceId) {
+  if (!env || env.SYNC_KV_FALLBACK === '0') return null;
   const kv = env.SHARDS_KV;
   if (!kv || typeof kv.put !== 'function') return null;
-  const base = Date.now() * 1000;
+  let d1MaxSeq = 0;
+  try {
+    const row = await opsDb(env).prepare('SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?').bind(vaultId).first();
+    d1MaxSeq = Number((row && row.latest_seq) || 0);
+  } catch (_e) {}
   const nowIso = new Date().toISOString();
   const ids = [];
+  let maxSeq = d1MaxSeq;
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     const key = KV_SYNC_PREFIX + vaultId + ':' + op.op_id;
+    let existingSeq = 0;
+    if (typeof kv.get === 'function') {
+      try {
+        const prevRaw = await kv.get(key);
+        if (prevRaw) existingSeq = Number(JSON.parse(prevRaw).seq) || 0;
+      } catch (_e) {}
+    }
+    if (existingSeq > 0) {
+      maxSeq = Math.max(maxSeq, existingSeq);
+      ids.push(op.op_id);
+      continue;
+    }
+    const nextSeq = maxSeq + 1;
+    maxSeq = nextSeq;
     const val = {
-      seq: Math.max(1000000000000, base + i), op_id: op.op_id, device_id: deviceId,
+      seq: nextSeq, op_id: op.op_id, device_id: deviceId,
       entity_type: op.entity_type, entity_id: op.entity_id, kind: op.kind,
       hlc: op.hlc, payload_enc: op.payload_enc, created_at: nowIso,
     };
     await kv.put(key, JSON.stringify(val), { expirationTtl: 16 * 3600 });
     ids.push(op.op_id);
   }
-  return { ids, latest_seq: Math.max(1000000000000, base + ops.length - 1) };
+  await kv.put(KV_SYNC_DIRTY_PREFIX + vaultId, '1', { expirationTtl: 16 * 3600 });
+  return { ids, latest_seq: maxSeq };
 }
 
 async function handlePostOps(request, env, vaultId, deviceId) {
@@ -621,6 +682,12 @@ export async function handleV2Api(request, env) {
   if (isSubscribePath) {
     if (!opsDb(env)) return jsonResponse({ error: 'db_not_bound', message: 'Pages 项目未绑定 D1 数据库 SYNC_DB' }, 503);
     if (pathname === '/api/subscribe-code') return request.method === 'POST' ? handleSubscribeCode(request, env) : methodNotAllowed();
+    if (env.COLLECTOR_ADMIN_TOKEN) {
+      const gotAdmin = request.headers.get('X-Admin-Token') || '';
+      if (!timingSafeEqualAdmin(env.COLLECTOR_ADMIN_TOKEN, gotAdmin)) {
+        return jsonResponse({ error: 'forbidden', message: '需要管理员令牌' }, 403);
+      }
+    }
     if (pathname === '/api/subscribe-queue') return request.method === 'GET' ? handleGetSubscribeQueue(url, env) : methodNotAllowed();
     if (pathname === '/api/subscribe-queue/ack') return request.method === 'POST' ? handleAckSubscribeQueue(request, env) : methodNotAllowed();
   }

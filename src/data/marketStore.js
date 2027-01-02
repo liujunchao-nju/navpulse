@@ -1,12 +1,70 @@
 // NavPulse v2 前端公开行情数据层：紧凑截面 + 按需曲线桶 + 倒排索引搜索 + 本地缓存 + 订阅回填
 // 严格遵循 src/contracts/SHARDS.md 与 INTERFACES.md 第 5 节
 import { bucketOf, unpackCurve, decodeCrossRow, crossRowToInstrumentParts } from './shardCodec.js';
-import { cacheGet, cacheSet } from './persistentCache.js';
+import { cacheGet, cacheSet, cachePruneShards } from './persistentCache.js';
 import { getSortValue } from './metricPresentation.js';
 
-const DEFAULT_PRIMARY_SHARDS = 'https://navpulse-sync-web.pages.dev/shards/';
-const DEFAULT_SYNC_API = 'https://navpulse-sync-web.pages.dev';
-const DEFAULT_FALLBACK_SHARDS = './data/shards/';
+export const DEFAULT_PRIMARY_SHARDS = 'https://navpulse-market.pages.dev/';
+export const DEFAULT_SYNC_API = 'https://navpulse-sync-web.pages.dev';
+export const DEFAULT_FALLBACK_SHARDS = './data/shards/';
+
+// 截面组注册表：组名 -> 来源前缀与订阅提示；未知组/前缀回退为组名本身
+export const GROUP_META = {
+  funds: { source: 'fund', prefixes: ['fund', 'funds'], providerHints: ['fund'], label: '基金' },
+  icbc: { source: 'icbc', prefixes: ['icbc'], providerHints: ['icbc'], label: '工银理财' },
+  ccb: { source: 'ccb', prefixes: ['ccb'], providerHints: ['ccb'], label: '建信理财' },
+  cmb: { source: 'cmb', prefixes: ['cmb'], providerHints: ['cmb'], label: '招银理财' },
+  bocwm: { source: 'bocwm', prefixes: ['bocwm', 'boc'], providerHints: ['bocwm'], label: '中银理财' },
+  etfs: { source: 'tencent', prefixes: ['tencent', 'etf', 'etfs'], providerHints: ['tencent'], label: '场内 ETF' },
+};
+
+const SUBSCRIBE_PROVIDER_HINTS = new Set(Object.values(GROUP_META).flatMap((m) => m.providerHints || []));
+
+export function groupNameForKey(groupOrPrefix) {
+  const key = String(groupOrPrefix || '').trim();
+  if (!key) return '';
+  if (GROUP_META[key]) return key;
+  for (const [g, meta] of Object.entries(GROUP_META)) {
+    if ((meta.prefixes || []).includes(key) || meta.source === key) return g;
+  }
+  return key;
+}
+
+function stripLeadingSlash(s) { return String(s || '').replace(/^\/+/, ''); }
+
+export function resolveShardPath(path, manifest) {
+  const sb = manifest && typeof manifest.shard_base === 'string' ? manifest.shard_base.trim() : '';
+  if (!sb || path === 'manifest.json') return path;
+  const pStr = String(path || '');
+  const sbClean = stripLeadingSlash(sb);
+  if (!sbClean) return path;
+  if (pStr.startsWith(sb) || stripLeadingSlash(pStr).startsWith(sbClean)) return path;
+  const basePart = sbClean.endsWith('/') ? sbClean : sbClean + '/';
+  return basePart + stripLeadingSlash(pStr);
+}
+
+function resolvePrimaryShardsBase(options) {
+  let lsBase = '';
+  if (typeof window !== 'undefined') {
+    try {
+      const ls = window.localStorage;
+      if (ls && typeof ls.getItem === 'function') {
+        const raw = ls.getItem('navpulse_shards_base_override');
+        if (typeof raw === 'string') {
+          const v = raw.trim();
+          if (v.startsWith('https://') || v.startsWith('./')) lsBase = v;
+        }
+      }
+    } catch (e) {}
+  }
+  const winBase = typeof window !== 'undefined' ? window.NAVPULSE_DATA_BASE : '';
+  return (options.shardsBase || lsBase || winBase || DEFAULT_PRIMARY_SHARDS);
+}
+
+async function sha256Hex(text) {
+  const buf = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
@@ -25,12 +83,13 @@ export function createMarketStore(options = {}) {
   const store = {
     manifest: null,
     aliases: Object.assign(getDefaultAliases(), options.aliases || {}),
-    primaryBase: stripTrailingSlash(options.shardsBase || (typeof window !== 'undefined' && window.NAVPULSE_DATA_BASE) || DEFAULT_PRIMARY_SHARDS),
+    primaryBase: stripTrailingSlash(resolvePrimaryShardsBase(options)),
     fallbackBase: stripTrailingSlash(options.fallbackShardsBase || DEFAULT_FALLBACK_SHARDS),
     syncApiBase: String(options.syncApiBase || (typeof window !== 'undefined' && window.NAVPULSE_SYNC_API) || DEFAULT_SYNC_API).replace(/\/+$/, ''),
     legacySnapshot: null,
     _ready: null,
     _activeBase: null,
+    _activeShardBase: '',
     _legacyCurveCache: new Map(),
     _curveBucketsLoaded: new Map(),   // bucket -> { hash, data: {pk: packedCurve}, unpacked: {pk: unpacked} }
     _crossParts: new Map(),           // group -> array of part arrays (raw 13-col rows)
@@ -60,6 +119,7 @@ export function createMarketStore(options = {}) {
         // 尚无 v2 分片时尝试纯 v1 快照兜底（平滑过渡）
         this._status.using_fallback = true;
       }
+      await this._pruneStaleShardCache(this.manifest);
       await this._loadAliasesSafe();
       // 并行预加载 ETF 截面、legacy 快照（小）与用户持有/自选相关的曲线桶在第一次 buildInstruments 时触发
       if (this.manifest && this.manifest.cross_section && this.manifest.cross_section.etfs) {
@@ -81,6 +141,7 @@ export function createMarketStore(options = {}) {
             const j = await r.json();
             if (j && j.schema === 2) {
               this._activeBase = base;
+              this._activeShardBase = j.shard_base || '';
               this._status.generated_at = j.generated_at || '';
               this._status.sources_health = j.sources_health || [];
               this._status.using_fallback = i === 1;
@@ -110,7 +171,7 @@ export function createMarketStore(options = {}) {
         return;
       }
       try {
-        const j = await this._fetchJsonShard('aliases.json', this.manifest.aliases.hash, 5000);
+        const j = await this._fetchJsonShard('aliases.json', this.manifest.aliases.hash, 5000, { verifySha: false });
         if (j && typeof j === 'object') {
           this.aliases = Object.assign(getDefaultAliases(), j);
           cacheSet('aliases:' + this.manifest.aliases.hash, j).catch(() => {});
@@ -118,8 +179,55 @@ export function createMarketStore(options = {}) {
       } catch (e) {}
     },
 
+    _manifestShardKeepKeys(manifest) {
+      const keep = new Set();
+      if (!manifest || typeof manifest !== 'object') return keep;
+      const cs = manifest.cross_section || {};
+      for (const g of Object.keys(cs)) {
+        const grp = cs[g] || {};
+        const parts = Array.isArray(grp.parts) ? grp.parts : [];
+        parts.forEach((p, idx) => {
+          const h = (grp.part_shas && grp.part_shas[idx]) || grp.hash;
+          if (p && h) keep.add(`shard:${p}:${h}`);
+        });
+      }
+      const hashes = (manifest.curve_buckets && manifest.curve_buckets.hashes) || {};
+      for (const b of Object.keys(hashes)) {
+        if (hashes[b]) keep.add(`shard:curves/${b}.json:${hashes[b]}`);
+      }
+      if (manifest.aliases && manifest.aliases.hash) keep.add(`shard:aliases.json:${manifest.aliases.hash}`);
+      const si = manifest.search_index;
+      if (si && si.hash) {
+        const count = Number(si.count) || 0;
+        const bs = Number(si.block_size) || 1000;
+        if (count > 0 && bs > 0 && count <= 10000000) {
+          for (let start = 0; start < count; start += bs) keep.add(`shard:search/rows/${start}.json:${si.hash}`);
+        }
+        const cb = Math.min(256, Math.max(0, Number(si.char_buckets) || 64));
+        for (let i = 0; i < cb; i++) keep.add(`shard:search/char/${i}.json:${si.hash}`);
+        if (Array.isArray(si.cp_prefixes)) {
+          for (const p2 of si.cp_prefixes) {
+            if (p2) keep.add(`shard:search/cp/${String(p2).toLowerCase()}.json:${si.hash}`);
+          }
+        }
+      }
+      return keep;
+    },
+
+    async _pruneStaleShardCache(manifest) {
+      const ver = manifest && manifest.version ? String(manifest.version) : '';
+      if (!ver) return;
+      try {
+        const prevVer = await cacheGet('meta:manifest_version');
+        if (prevVer !== ver) {
+          await cachePruneShards(this._manifestShardKeepKeys(manifest), 400);
+          await cacheSet('meta:manifest_version', ver);
+        }
+      } catch (e) {}
+    },
+
     // 拉取一个 JSON 分片：优先读 IndexedDB 哈希缓存，再拉主源（带 ?v=hash 防边缘缓存旧内容），失败回退备用源
-    async _fetchJsonShard(path, expectedHash, timeoutMs = 8000) {
+    async _fetchJsonShard(path, expectedHash, timeoutMs = 8000, opts) {
       if (expectedHash) {
         const ck = `shard:${path}:${expectedHash}`;
         const cached = await cacheGet(ck);
@@ -129,21 +237,39 @@ export function createMarketStore(options = {}) {
       if (this._activeBase) bases.push(this._activeBase);
       if (bases.indexOf(this.primaryBase) < 0) bases.push(this.primaryBase);
       if (bases.indexOf(this.fallbackBase) < 0) bases.push(this.fallbackBase);
+      const verifyEnabled = !(opts === false || (opts && opts.verifySha === false));
+      const canVerifySha = verifyEnabled && typeof expectedHash === 'string' && /^[0-9a-fA-F]{64}$/.test(expectedHash) &&
+        typeof globalThis.crypto !== 'undefined' && !!globalThis.crypto.subtle && typeof globalThis.crypto.subtle.digest === 'function';
       let lastErr = null;
       for (let i = 0; i < bases.length; i++) {
         const base = bases[i];
+        const isFallback = base === this.fallbackBase;
+        const relPath = isFallback ? path : resolveShardPath(path, this.manifest);
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const url = base + path + (expectedHash ? `?v=${encodeURIComponent(expectedHash)}` : '');
+          const url = base + relPath + (expectedHash ? `?v=${encodeURIComponent(expectedHash)}` : '');
           const r = await fetch(url, { signal: ctrl.signal, cache: 'no-cache' });
+          if (r.status === 404 && path.startsWith('search/cp/') && !isFallback) { clearTimeout(timer); return []; }
+          if (!r.ok) { clearTimeout(timer); lastErr = new Error('HTTP ' + r.status); continue; }
+          let j;
+          if (canVerifySha) {
+            const hasText = typeof r.text === 'function';
+            const text = hasText ? await r.text() : JSON.stringify(await r.json());
+            const digestHex = await sha256Hex(text);
+            if (digestHex !== expectedHash.toLowerCase()) {
+              clearTimeout(timer);
+              lastErr = new Error('分片 SHA-256 校验失败: ' + path);
+              continue;
+            }
+            j = JSON.parse(text);
+          } else {
+            j = typeof r.json === 'function' ? await r.json() : JSON.parse(await r.text());
+          }
           clearTimeout(timer);
-          if (r.status === 404 && path.startsWith('search/cp/') && base !== this.fallbackBase) return [];
-          if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
-          const j = await r.json();
           // 备用源（同源镜像）可能是旧版 manifest 对应的分片，绝不写入主源新哈希的缓存键以防跨版本污染
-          if (expectedHash && base !== this.fallbackBase) cacheSet(`shard:${path}:${expectedHash}`, j).catch(() => {});
-          if (base === this.fallbackBase) this._status.using_fallback = true;
+          if (expectedHash && !isFallback) cacheSet(`shard:${path}:${expectedHash}`, j).catch(() => {});
+          if (isFallback) this._status.using_fallback = true;
           return j;
         } catch (e) {
           clearTimeout(timer);
@@ -187,9 +313,13 @@ export function createMarketStore(options = {}) {
         // 并行度限制 3，避免瞬时同时拉十几个分片占用带宽；每片写入内存缓存
         for (let i = 0; i < grp.parts.length; i += 3) {
           const slice = grp.parts.slice(i, i + 3);
-          const res = await Promise.all(slice.map((path) => this._fetchJsonShard(path, grp.hash, 12000)
-            .then((arr) => { okParts++; return Array.isArray(arr) ? arr : []; })
-            .catch(() => { failParts++; return null; })));
+          const res = await Promise.all(slice.map((partPath, offset) => {
+            const idx = i + offset;
+            const partSha = grp.part_shas && grp.part_shas[idx];
+            return this._fetchJsonShard(partPath, partSha || grp.hash, 12000, partSha ? undefined : { verifySha: false })
+              .then((arr) => { okParts++; return Array.isArray(arr) ? arr : []; })
+              .catch(() => { failParts++; return null; });
+          }));
           res.forEach((arr) => { if (Array.isArray(arr)) partArrays.push(arr); });
           await sleep(0); // 让出主线程给交互/绘制
         }
@@ -246,7 +376,7 @@ export function createMarketStore(options = {}) {
         const batch = entries.slice(i, i + 4);
         await Promise.all(batch.map(async ([b, h]) => {
           try {
-            const data = await this._fetchJsonShard(`curves/${b}.json`, h, 10000);
+            const data = await this._fetchJsonShard(`curves/${b}.json`, h, 10000, { verifySha: false });
             const unpacked = {};
             if (data && typeof data === 'object') {
               Object.keys(data).forEach((pk) => { unpacked[pk] = unpackCurve(data[pk]); });
@@ -293,8 +423,7 @@ export function createMarketStore(options = {}) {
     async getInstrumentBundle(providerKey) {
       const pk = String(providerKey || '');
       if (!pk) return null;
-      const grpMap = { fund: 'funds', icbc: 'icbc', ccb: 'ccb', cmb: 'cmb', bocwm: 'bocwm', tencent: 'etfs' };
-      const grp = grpMap[pk.split(':')[0]];
+      const grp = groupNameForKey(pk.split(':')[0]);
       await Promise.all([
         this.ensureCurveBucketsFor([pk]),
         grp ? this._loadCrossGroup(grp).catch(() => {}) : Promise.resolve(),
@@ -404,11 +533,7 @@ export function createMarketStore(options = {}) {
       const needGroups = new Set(['etfs']);
       Array.from(keys).forEach((pk) => {
         const prefix = pk.split(':')[0];
-        if (prefix === 'fund') needGroups.add('funds');
-        else if (prefix === 'icbc') needGroups.add('icbc');
-        else if (prefix === 'ccb') needGroups.add('ccb');
-        else if (prefix === 'cmb') needGroups.add('cmb');
-        else if (prefix === 'bocwm') needGroups.add('bocwm');
+        if (prefix) needGroups.add(groupNameForKey(prefix));
       });
       await this.ensureCurveBucketsFor(Array.from(keys));
       await Promise.all(Array.from(needGroups).map((g) => this._loadCrossGroup(g).catch(() => {})));
@@ -619,7 +744,7 @@ export function createMarketStore(options = {}) {
     async _getRowBlock(blockStart) {
       const key = `rows:${blockStart}:${this.manifest.search_index.hash}`;
       if (this._rowBlockCache.has(key)) return this._rowBlockCache.get(key);
-      const rows = await this._fetchJsonShard(`search/rows/${blockStart}.json`, this.manifest.search_index.hash, 8000);
+      const rows = await this._fetchJsonShard(`search/rows/${blockStart}.json`, this.manifest.search_index.hash, 8000, { verifySha: false });
       // 用非枚举 __id 记录全局行号，不污染数组 JSON 序列化
       const cleanTagged = (Array.isArray(rows) ? rows : []).map((r, i) => {
         if (Array.isArray(r)) { try { Object.defineProperty(r, '__id', { value: blockStart + i, enumerable: false, configurable: true }); } catch (e) {} }
@@ -632,7 +757,7 @@ export function createMarketStore(options = {}) {
     async _getCharShard(b) {
       const key = `char:${b}:${this.manifest.search_index.hash}`;
       if (this._charShardCache.has(key)) return this._charShardCache.get(key);
-      const obj = await this._fetchJsonShard(`search/char/${b}.json`, this.manifest.search_index.hash, 8000);
+      const obj = await this._fetchJsonShard(`search/char/${b}.json`, this.manifest.search_index.hash, 8000, { verifySha: false });
       this._charShardCache.set(key, obj || {});
       return this._charShardCache.get(key);
     },
@@ -640,7 +765,7 @@ export function createMarketStore(options = {}) {
     async _getCpShard(p2) {
       const key = `cp:${p2}:${this.manifest.search_index.hash}`;
       if (this._cpShardCache.has(key)) return this._cpShardCache.get(key);
-      const arr = await this._fetchJsonShard(`search/cp/${p2}.json`, this.manifest.search_index.hash, 8000);
+      const arr = await this._fetchJsonShard(`search/cp/${p2}.json`, this.manifest.search_index.hash, 8000, { verifySha: false });
       this._cpShardCache.set(key, Array.isArray(arr) ? arr : []);
       return this._cpShardCache.get(key);
     },
@@ -659,8 +784,7 @@ export function createMarketStore(options = {}) {
         await this.ensureCurveBucketsFor(keysToLoad);
         // 确保对应截面组加载以便取准确名称与最新净值
         const prefix = aliasKey.split(':')[0];
-        const grpMap = { fund: 'funds', icbc: 'icbc', ccb: 'ccb', cmb: 'cmb', bocwm: 'bocwm', tencent: 'etfs' };
-        if (grpMap[prefix]) await this._loadCrossGroup(grpMap[prefix]).catch(() => {});
+        await this._loadCrossGroup(groupNameForKey(prefix)).catch(() => {});
         const inst = this._composeInstrumentSync(aliasKey, null);
         const cand = {
           provider_key: aliasKey, candidate_type: inst.asset_type === 'fund' ? 'fund' : 'bank_wealth', provider: prefix,
@@ -733,11 +857,11 @@ export function createMarketStore(options = {}) {
       }
       const newManifest = await this._fetchManifest();
       if (!newManifest) return { updated: false, message: '网络读取失败，沿用当前已缓存数据（可稍后重试）', generated_at: this._status.generated_at || '' };
+      this.manifest = newManifest;
+      await this._pruneStaleShardCache(newManifest);
       if (!force && prevVersion && newManifest.version === prevVersion) {
-        this.manifest = newManifest;
         return { updated: false, message: `已检查云端数据（当前最新版生成于 ${newManifest.generated_at}）`, generated_at: newManifest.generated_at };
       }
-      this.manifest = newManifest;
       // 清理截面组标记以便重新拉变化的组（未变化的组保留内存数据不动）
       for (const g of Object.keys(newManifest.cross_section || {})) {
         const newH = (newManifest.cross_section[g] || {}).hash || '';
@@ -897,10 +1021,14 @@ export function createMarketStore(options = {}) {
       return { available: hasCrossNav, ok: subscribed || hasCrossNav, subscribed, data_tier: inst.data_tier, message: msg };
     },
 
+    async refreshMarket(opts) {
+      return this.refresh(opts || {});
+    },
+
     async subscribeCodes(list) {
       const items = (list || []).slice(0, 50).map((x) => ({
         code: String(x.code || '').replace(/[^A-Za-z0-9]/g, ''),
-        provider_hint: ['icbc', 'ccb', 'cmb', 'bocwm', 'fund', 'tencent'].includes(x.provider_hint) ? x.provider_hint : '',
+        provider_hint: SUBSCRIBE_PROVIDER_HINTS.has(x.provider_hint) ? x.provider_hint : '',
       })).filter((x) => x.code.length >= 2);
       if (!items.length) return { ok: false, message: '没有可提交的公开代码' };
       const r = await fetch(this.syncApiBase + '/api/subscribe-code', {

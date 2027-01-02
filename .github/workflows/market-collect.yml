@@ -1,0 +1,188 @@
+name: 全市场行情采集与静态分片发布
+
+on:
+  schedule:
+    # UTC 01:17 = 北京 09:17 早补；UTC 13:37 = 北京 21:37 晚主轮（避开整点高峰）
+    - cron: "17 1 * * *"
+    - cron: "37 13 * * *"
+  workflow_dispatch:
+    inputs:
+      backfill_limit:
+        description: "单 lane 曲线抓取上限（--max-curves-per-run）"
+        required: false
+        default: "2000"
+        type: string
+      sources:
+        description: "采集源逗号分隔（funds,ccb,icbc,cmb,bocwm,etfs）"
+        required: false
+        default: "funds,ccb,icbc,cmb,bocwm,etfs"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: market-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [0, 1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download state archive from Release market-state (cold start only if release does not exist)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p state_dl market_state
+          if gh release view market-state >/dev/null 2>&1; then
+            gh release download market-state --pattern state-latest.tar.gz --dir state_dl --clobber
+            tar -xzf state_dl/state-latest.tar.gz -C market_state
+          else
+            echo "Release market-state not created yet; true cold start"
+          fi
+
+      - name: Run lane market collect
+        env:
+          SOURCES_INPUT: ${{ github.event.inputs.sources }}
+          BACKFILL_LIMIT_INPUT: ${{ github.event.inputs.backfill_limit }}
+          SYNC_API_BASE: ${{ vars.SYNC_API_BASE || 'https://navpulse-sync-web.pages.dev' }}
+          COLLECTOR_ADMIN_TOKEN: ${{ secrets.COLLECTOR_ADMIN_TOKEN }}
+        run: |
+          mkdir -p lane_parts
+          SOURCES="${SOURCES_INPUT:-funds,ccb,icbc,cmb,bocwm,etfs}"
+          LIMIT="${BACKFILL_LIMIT_INPUT:-2000}"
+          node scripts/gha_market_collect.mjs --mode=collect --lane=${{ matrix.lane }}/4 --sources="$SOURCES" --state-dir=market_state --out-part=lane_parts/part-${{ matrix.lane }}.json --max-curves-per-run="$LIMIT" --soft-budget-min=28
+
+      - name: Upload lane result JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-part-${{ matrix.lane }}
+          path: lane_parts/part-${{ matrix.lane }}.json
+          retention-days: 1
+          if-no-files-found: warn
+
+  merge-and-publish:
+    needs: collect
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download state archive from Release market-state (abort if existing release fails to download)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p state_dl market_state
+          if gh release view market-state >/dev/null 2>&1; then
+            gh release download market-state --pattern state-latest.tar.gz --dir state_dl --clobber
+            cp state_dl/state-latest.tar.gz state_dl/state-prev.tar.gz
+            tar -xzf state_dl/state-latest.tar.gz -C market_state
+          else
+            echo "Release market-state not created yet; true cold start"
+          fi
+
+      - name: Download lane result artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lane-part-*
+          path: lane_parts_dl
+          merge-multiple: true
+
+      - name: Guard at least one lane succeeded
+        run: |
+          mkdir -p lane_parts_dl
+          COUNT=$(find lane_parts_dl -maxdepth 1 -type f -name '*.json' | wc -l)
+          echo "Downloaded lane part JSON files: $COUNT"
+          if [ "$COUNT" -lt 1 ]; then
+            echo "::error::Zero lane parts produced; aborting merge to protect existing state and published site"
+            exit 1
+          fi
+
+      - name: Merge lanes, compute 370d curves & returns, export static shards, update state
+        env:
+          SYNC_API_BASE: ${{ vars.SYNC_API_BASE || 'https://navpulse-sync-web.pages.dev' }}
+          COLLECTOR_ADMIN_TOKEN: ${{ secrets.COLLECTOR_ADMIN_TOKEN }}
+        run: |
+          node scripts/gha_market_collect.mjs --mode=merge --parts-dir=lane_parts_dl --state-dir=market_state --out-dir=market_out --prev-manifest=https://navpulse-market.pages.dev/manifest.json
+
+      - name: Archive state and overwrite state-latest.tar.gz on Release market-state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tar -czf state-latest.tar.gz -C market_state .
+          if ! gh release view market-state >/dev/null 2>&1; then
+            gh release create market-state --target "${{ github.sha }}" --title "NavPulse market state" --notes "Rolling state archive (state-latest.tar.gz) for market-collect pipeline. Managed by GitHub Actions." --latest=false
+          fi
+          if [ -f state_dl/state-prev.tar.gz ]; then
+            gh release upload market-state state_dl/state-prev.tar.gz --clobber || true
+          fi
+          gh release upload market-state state-latest.tar.gz --clobber
+
+      - name: Deploy static shards to Cloudflare Pages navpulse-market
+        id: cf_deploy
+        env:
+          CF_PAGES_MARKET_TOKEN: ${{ secrets.CF_PAGES_MARKET_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_PAGES_MARKET_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_PAGES_MARKET_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::secrets.CF_PAGES_MARKET_TOKEN or secrets.CLOUDFLARE_ACCOUNT_ID is not configured; skipping Cloudflare Pages deploy"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          npx --yes wrangler@4 pages deploy market_out --project-name=navpulse-market --branch=main --commit-dirty=true
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Web Push market notify callback
+        if: steps.cf_deploy.outcome == 'success' && steps.cf_deploy.outputs.deployed == 'true'
+        continue-on-error: true
+        env:
+          PUSH_NOTIFY_SECRET: ${{ secrets.PUSH_NOTIFY_SECRET }}
+          MARKET_NOTIFY_URL: https://navpulse-sync-web.pages.dev/internal/market-notify
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const secret = process.env.PUSH_NOTIFY_SECRET || "";
+            if (!secret) { console.log("PUSH_NOTIFY_SECRET not configured, skip push notify"); process.exit(0); }
+            (async () => {
+              const m = JSON.parse(fs.readFileSync("market_out/manifest.json", "utf8"));
+              try {
+                const r = await fetch(process.env.MARKET_NOTIFY_URL, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-Push-Notify-Secret": secret,
+                    "X-Admin-Token": secret,
+                    "Authorization": "Bearer " + secret
+                  },
+                  body: JSON.stringify({ version: m.version, generated_at: m.generated_at, shard_base: m.shard_base || "", source: "github-actions" }),
+                  signal: AbortSignal.timeout(20000)
+                });
+                const txt = await r.text();
+                console.log("market-notify status=" + r.status + " body=" + txt.slice(0, 300));
+              } catch (e) {
+                console.log("::warning::market-notify callback failed (non-blocking): " + e.message);
+              }
+            })();
+          '

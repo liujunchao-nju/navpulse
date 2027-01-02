@@ -1,9 +1,7 @@
 name: 采集全市场基金截面并发布组级分片（不占 Cloudflare 写配额）
 
 on:
-  schedule:
-    # UTC 13:30 = 北京 21:30，收盘披露高峰之后
-    - cron: "30 13 * * *"
+  # 已改为纯手动归档入口，日常全市场采集由 market-collect.yml 统一执行，避免重复抓取与分片覆盖
   workflow_dispatch: {}
 
 permissions:

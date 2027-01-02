@@ -42,7 +42,7 @@ export async function runPump(env, options = {}) {
   const okProviders = new Set();
   if (options.doSchedule !== false) {
     try {
-      schedSummary = await ensurePeriodicJobs(db, nowMs);
+      schedSummary = await ensurePeriodicJobs(db, nowMs, env);
     } catch (e) {
       await kvSetJson(db, 'last_schedule_error', String(e && e.message ? e.message : e));
     }
