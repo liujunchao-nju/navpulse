@@ -4,7 +4,9 @@ compatibility_date = "2026-01-01"
 workers_dev = false
 
 [triggers]
-crons = ["* * * * *"]
+# Public market collection migrated to GitHub Actions + navpulse-market.pages.dev.
+# Keep legacy Cloudflare Worker cron disabled so D1 stays strictly for 6-device private sync (<1% quota).
+crons = []
 
 [[d1_databases]]
 binding = "SYNC_DB"
@@ -17,6 +19,7 @@ id = "8995787ef7c0425886c2855d2add96c6"
 
 [vars]
 DISABLE_CURVE_BACKFILL = "1"
+COLLECTOR_PAUSED = "1"
 
 [observability]
 enabled = true

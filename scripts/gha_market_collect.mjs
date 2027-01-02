@@ -65,6 +65,14 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function log(msg) { console.log(`[gha-market ${new Date().toISOString()}] ${msg}`); }
 function warn(msg) { console.warn(`[gha-market ${new Date().toISOString()}] WARN ${msg}`); }
+function formatErr(e) {
+  if (!e) return 'unknown error';
+  if (Array.isArray(e.errors) && e.errors.length) {
+    const parts = e.errors.slice(0, 3).map((x) => (x && (x.message || x.code)) || String(x)).filter(Boolean);
+    return `${e.name || 'AggregateError'}${e.code ? `(${e.code})` : ''}: ${parts.join('; ') || 'all addresses failed'}`;
+  }
+  return e.message || e.code || String(e);
+}
 function cmpStr(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
 function uniq(arr) { return Array.from(new Set(arr)); }
 
@@ -130,6 +138,7 @@ let _legacyAgent = null;
 export function createLegacyHttpsAgent() {
   return new https.Agent({
     secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT,
+    family: 4,
     keepAlive: true,
     maxSockets: 32,
   });
@@ -193,6 +202,7 @@ export function rawHttpRequest(urlStr, opts = {}, redirectsLeft = 4) {
       method,
       headers: reqHeaders,
       timeout: timeoutMs,
+      family: 4,
     };
     if (isLegacy) {
       reqOpts.agent = getLegacyAgent();
@@ -247,7 +257,7 @@ export async function httpRequest(urlStr, opts = {}) {
   const {
     method = opts.jsonBody !== undefined ? 'POST' : 'GET',
     headers = {}, jsonBody, body, timeoutMs = 15000, encoding = 'utf8',
-    retries = 2, retryDelayMs = 600, expectJson = false,
+    retries = 2, retryDelayMs = 600, expectJson = false, allowHtml = false,
     domain = 'default', intervalMs = 0, jitterMs = 0,
   } = opts;
   const bodyToSend = jsonBody !== undefined ? JSON.stringify(jsonBody) : body;
@@ -261,7 +271,7 @@ export async function httpRequest(urlStr, opts = {}) {
     await throttle(domain, intervalMs, jitterMs);
     try {
       const res = await rawHttpRequest(urlStr, { method, headers: hdrs, body: bodyToSend, timeoutMs, encoding });
-      const waf = looksLikeWaf(res.status, res.contentType, res.text, expectJson) && (res.status !== 429);
+      const waf = looksLikeWaf(res.status, res.contentType, res.text, expectJson, allowHtml) && (res.status !== 429);
       if (waf) {
         const e = new Error(`WAF/HTML response (HTTP ${res.status}) for ${urlStr.slice(0, 100)}`);
         e.waf = true;
@@ -816,16 +826,29 @@ async function collectFunds(ctx) {
   for (let i = 0; i < laneCodes.length; i += 200) batches.push(laneCodes.slice(i, i + 200));
   stats.batchesTotal = batches.length;
 
+  let loggedBatchErrs = 0;
   await mapPool(batches, 8, async (batch) => {
     if (ctx.softStop()) { stats.batchesFailed++; return; }
+    const url = `${FUND_VAL_LAST_URL}?FCODES=${batch.join(',')}&FIELDS=${FUND_FIELDS}`;
     try {
-      const url = `${FUND_VAL_LAST_URL}?FCODES=${batch.join(',')}&FIELDS=${FUND_FIELDS}`;
-      const res = await httpRequest(url, {
-        headers: { Referer: 'https://fund.eastmoney.com/' },
-        expectJson: true, timeoutMs: 20000, retries: 2, retryDelayMs: 800,
-        domain: 'fund_em', intervalMs: 80,
-      });
-      const items = parseFundValuationLast(res.json, (c) => ukMap[c] || 'nav');
+      let json;
+      try {
+        const res = await httpRequest(url, {
+          headers: { Referer: 'https://fund.eastmoney.com/' },
+          expectJson: true, timeoutMs: 20000, retries: 2, retryDelayMs: 800,
+          domain: 'fund_em', intervalMs: 80,
+        });
+        json = res.json;
+      } catch (e1) {
+        // 兜底一次原生 fetch（独立连接池/DNS 栈）
+        const r2 = await fetch(url, {
+          headers: { 'User-Agent': UA, Referer: 'https://fund.eastmoney.com/' },
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!r2.ok) throw e1;
+        json = JSON.parse(await r2.text());
+      }
+      const items = parseFundValuationLast(json, (c) => ukMap[c] || 'nav');
       for (const it of items) {
         if (!it.nd || it.nd > ctx.todayBj) continue;
         ctx.upsertRow('funds', { ...it, st: 'open' });
@@ -836,6 +859,10 @@ async function collectFunds(ctx) {
       }
     } catch (e) {
       stats.batchesFailed++;
+      if (loggedBatchErrs < 3) {
+        loggedBatchErrs++;
+        warn(`funds FundValuationLast lane ${laneIdx} batch failed: ${formatErr(e)}`);
+      }
     }
   });
   const failureRate = stats.batchesTotal ? stats.batchesFailed / stats.batchesTotal : 0;
@@ -1478,7 +1505,7 @@ async function collectBocwm(ctx) {
   if (!tripped) {
     try {
       const res = await httpRequest(BOCWM_CATALOG_URL, {
-        headers: { Referer: `${BOCWM_BASE}/` }, timeoutMs: 25000, retries: 0, domain: 'bocwm', intervalMs: 1500,
+        headers: { Referer: `${BOCWM_BASE}/` }, timeoutMs: 25000, retries: 0, allowHtml: true, domain: 'bocwm', intervalMs: 1500,
       });
       if (looksLikeWaf(res.status, res.contentType, res.text, false, true)) {
         wafStreak++;
@@ -1503,7 +1530,7 @@ async function collectBocwm(ctx) {
         }
       }
     } catch (e) {
-      warn(`bocwm catalog skipped: ${e.message}`);
+      warn(`bocwm catalog skipped: ${formatErr(e)}`);
     }
   }
 
@@ -1783,7 +1810,17 @@ export async function runMerge(args) {
   const subscribeProcessed = [];
   const softBudgetLanes = [];
 
+  const fundAgg = { catalog: 0, quoted: 0, batchesTotal: 0, batchesFailed: 0, rankY7: 0, curves: 0 };
   for (const p of parts) {
+    if (p.stats && p.stats.funds) {
+      const fsStat = p.stats.funds;
+      fundAgg.catalog = Math.max(fundAgg.catalog, Number(fsStat.catalog || 0));
+      fundAgg.quoted += Number(fsStat.quoted || 0);
+      fundAgg.batchesTotal += Number(fsStat.batchesTotal || 0);
+      fundAgg.batchesFailed += Number(fsStat.batchesFailed || 0);
+      fundAgg.rankY7 += Number(fsStat.rankY7 || 0);
+      fundAgg.curves += Number(fsStat.curves || 0);
+    }
     for (const g of Object.keys(p.groups || {})) {
       const targetGroup = GROUPS.includes(g) ? g : null;
       const bucket = p.groups[g];
@@ -1847,6 +1884,20 @@ export async function runMerge(args) {
     }
     for (const e of p.subscribe_processed || []) subscribeProcessed.push(e);
     if (p.soft_budget_hit) softBudgetLanes.push(p.lane);
+  }
+
+  // 跨 lane 聚合基金健康状态，避免单个 lane 偶发超时覆盖其余健康 lane 的报价汇总
+  if (fundAgg.batchesTotal > 0) {
+    const aggRate = fundAgg.batchesFailed / fundAgg.batchesTotal;
+    const aggStatus = (aggRate >= 0.8 && fundAgg.quoted === 0) ? 'error' : (aggRate > 0.05 ? 'degraded' : 'ok');
+    healthMap.fund = {
+      ...(healthMap.fund || {}),
+      provider: 'fund',
+      status: aggStatus,
+      count: fundAgg.quoted,
+      checked_at: new Date(nowMs).toISOString(),
+      message: `catalog=${fundAgg.catalog}, quoted=${fundAgg.quoted}, valBatchFailureRate=${(aggRate * 100).toFixed(2)}%, rankY7=${fundAgg.rankY7}, curves=${fundAgg.curves}`,
+    };
   }
 
   // 货基 7 日年化榜应用到全市场货基行
