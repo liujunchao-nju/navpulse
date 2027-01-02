@@ -812,7 +812,7 @@ test('5. gha_market_collect --mode=merge 离线链路：lane 合并、370 点曲
   assert.ok(m.stats.cross_section_total >= 1000);
 
   const mergedPacked = readJson(path.join(stateDir, 'curves', `${b}.json`))[pk];
-  assert.equal(mergedPacked.rows.length, 370, 'curve merged to 370 points');
+  assert.equal(mergedPacked.rows.length, 380, 'curve merged without 370 truncation (full history up to 1500 points)');
   const unpacked = unpackCurve(mergedPacked);
   assert.equal(unpacked.series[unpacked.series.length - 1].date, '2027-01-06');
 
@@ -846,7 +846,7 @@ test('6. Workflows 静态契约：market-collect 名称/cron/权限/concurrency�
   assert.ok(mc.includes('workflow_dispatch:') && mc.includes('backfill_limit:') && mc.includes('sources:'));
   assert.ok(/contents:\s*write/.test(mc));
   assert.ok(/group:\s*market-collect/.test(mc) && /cancel-in-progress:\s*false/.test(mc));
-  assert.ok(mc.includes('lane: [0, 1, 2, 3]') && mc.includes('timeout-minutes: 40'));
+  assert.ok(mc.includes('lane: [0, 1, 2, 3]') && mc.includes('timeout-minutes: 60'));
   assert.ok(mc.includes('market-state') && mc.includes('state-latest.tar.gz'));
   assert.ok(mc.includes('npx --yes wrangler@4 pages deploy market_out --project-name=navpulse-market --branch=main --commit-dirty=true'));
   assert.ok(mc.includes('CF_PAGES_MARKET_TOKEN') && mc.includes('CLOUDFLARE_ACCOUNT_ID'));

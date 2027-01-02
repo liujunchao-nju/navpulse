@@ -28,7 +28,7 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +64,7 @@ jobs:
           mkdir -p lane_parts
           SOURCES="${SOURCES_INPUT:-funds,ccb,icbc,cmb,bocwm,etfs}"
           LIMIT="${BACKFILL_LIMIT_INPUT:-2000}"
-          node scripts/gha_market_collect.mjs --mode=collect --lane=${{ matrix.lane }}/4 --sources="$SOURCES" --state-dir=market_state --out-part=lane_parts/part-${{ matrix.lane }}.json --max-curves-per-run="$LIMIT" --soft-budget-min=28
+          node scripts/gha_market_collect.mjs --mode=collect --lane=${{ matrix.lane }}/4 --sources="$SOURCES" --state-dir=market_state --out-part=lane_parts/part-${{ matrix.lane }}.json --max-curves-per-run="$LIMIT" --soft-budget-min=45
 
       - name: Upload lane result JSON artifact
         uses: actions/upload-artifact@v4

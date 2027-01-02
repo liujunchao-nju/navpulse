@@ -45,7 +45,7 @@ import {
 } from '../collector-worker/src/lib/seeds.js';
 import { exportShardsToDir } from './lib/export_shards_fs.mjs';
 
-export const MAX_CURVE_POINTS = 370;
+export const MAX_CURVE_POINTS = 1500;
 export const GROUPS = ['funds', 'ccb', 'cmb', 'icbc', 'bocwm', 'etfs'];
 export const ALL_SOURCES = ['funds', 'ccb', 'icbc', 'cmb', 'bocwm', 'etfs'];
 export const LEGACY_TLS_HOSTS = ['sinfo.ccb.com', 'finance.ccb.com', 'papi.icbc.com.cn'];
@@ -597,6 +597,8 @@ function createLaneContext({ args, laneIdx, totalLanes, sources, state }) {
     curves: {},
     curve_fetched: {},
     curve_attempted: {},
+    curve_full_v2: {},
+    curve_empty: {},
     ccb_meta: {},
     icbc_enro: {},
     pages: {},
@@ -1116,8 +1118,11 @@ async function collectCcb(ctx) {
     const lastFetched = Math.max(Number(meta.fetched_ms || 0), Number(part.curve_fetched[pk] || 0));
     const lastAttempt = Math.max(Number(meta.attempted_ms || 0), Number(part.curve_attempted[pk] || 0));
     const lastActivity = Math.max(lastFetched, lastAttempt);
-    if (cnt < 200 || lastFetched < sevenDaysAgo) {
-      const prio = ctx.subscribeByProvider.ccb.has(code) ? 0 : (SEED_CCB.includes(code) ? 1 : 2);
+    const needFullV2 = !meta.full_v2;
+    if (cnt < 200 || needFullV2 || lastFetched < sevenDaysAgo) {
+      const prio = ctx.subscribeByProvider.ccb.has(code)
+        ? 0
+        : (SEED_CCB.includes(code) ? 1 : (cnt <= 1 ? 2 : 3));
       needCurve.push({ code, prio, lastActivity });
     }
   }
@@ -1159,6 +1164,7 @@ async function collectCcb(ctx) {
       const hist = buildCcbHistorySeries(w01, w15, w09, isIncome ? '07' : meta.subType);
       if (hist.points.length) {
         ctx.mergeCurve(pk, hist.points, hist.uk, Date.now(), true);
+        part.curve_full_v2[pk] = Date.now();
         const row = ctx.applyCurveRow(pk, hist.uk);
         stats.txtFetched++;
         stats.txtPointsTotal += hist.points.length;
@@ -1241,47 +1247,84 @@ async function collectIcbc(ctx) {
     };
   }
 
-  // 2. 在售产品 + SEED_ICBC 双通道净值/曲线（不足 200 点 pageSize=300，否则 30 增量，370 上限）
+  // 2. 在售产品 + SEED_ICBC 双通道全历史净值/曲线：
+  //    - 首次/未拉满历史：pageSize=500 且自动翻页最多 4 页（覆盖 1500+ 点 / 成立以来多年历史）
+  //    - 常规日常刷新：pageSize=30 增量补齐
+  //    - 已确认双通道均无公开净值的空壳（如部分私银封闭）：冷却 30 天，避免挤占真实零售产品配额
   const subCodes = Array.from(ctx.subscribeByProvider.icbc || []);
   const pool = uniq([...subCodes, ...SEED_ICBC, ...retailSet, ...(state.userCodes.icbc || [])]).filter(Boolean);
   const lanePool = pool.filter((code) => laneForCode(code, totalLanes) === laneIdx);
-  const scored = lanePool.map((code) => {
+  const emptyCooldownCutoff = Date.now() - 30 * DAY_MS;
+  const scored = [];
+  let skippedEmpty = 0;
+  for (const code of lanePool) {
     const pk = `icbc:${code}`;
     const curve = ctx.getCurve(pk);
     const cnt = curve && curve.rows ? curve.rows.length : 0;
-    const prio = ctx.subscribeByProvider.icbc.has(code) ? 0 : (SEED_ICBC.includes(code) ? 1 : 2);
-    return { code, cnt, prio };
-  });
-  scored.sort((a, b) => (a.prio - b.prio) || (a.cnt - b.cnt) || cmpStr(a.code, b.code));
+    const meta = state.curveMeta[pk] || {};
+    const isSub = ctx.subscribeByProvider.icbc.has(code);
+    const isSeed = SEED_ICBC.includes(code);
+    if (!isSub && !isSeed && cnt === 0 && Number(meta.empty_ms || 0) > emptyCooldownCutoff) {
+      skippedEmpty++;
+      continue;
+    }
+    const prio = isSub ? 0 : (isSeed ? 1 : (!meta.attempted_ms && cnt === 0 ? 2 : (!meta.full_v2 ? 3 : (cnt < 200 ? 4 : 5))));
+    scored.push({ code, cnt, prio, needFull: !meta.full_v2 || cnt < 200, lastAttempt: Number(meta.attempted_ms || 0) });
+  }
+  scored.sort((a, b) => (a.prio - b.prio) || (a.lastAttempt - b.lastAttempt) || (a.cnt - b.cnt) || cmpStr(a.code, b.code));
   const target = scored.slice(0, ctx.maxCurvesPerRun);
+  log(`icbc nav queue lane ${laneIdx}: pool=${lanePool.length}, skippedEmpty=${skippedEmpty}, planned=${target.length}`);
 
   let wafStreak = 0;
   let wafCircuit = false;
-  await mapPool(target, 6, async ({ code }) => {
+  await mapPool(target, 6, async ({ code, cnt, needFull }) => {
     if (wafCircuit || ctx.softStop()) { stats.navFailed++; return; }
     const pk = `icbc:${code}`;
-    const existingCurve = ctx.getCurve(pk);
-    const cnt = existingCurve && existingCurve.rows ? existingCurve.rows.length : 0;
-    const pageSize = cnt < 200 ? 300 : 30;
+    const pageSize = needFull ? 500 : 30;
     const enro = String(enroMap[code] ?? '').trim();
     const channels = enro === '' ? ['general', 'consignment'] : ['consignment', 'general'];
-    const body = { prodId: code, pageIndex: 1, pageSize };
     const existingRow = part.groups.icbc[pk] || state.groups.icbc[pk];
     const nameHint = nameByCode[code] || (existingRow && existingRow[2]) || '';
 
     let parsed = null;
+    let cleanEmptyChannels = 0;
     for (const ch of channels) {
       const url = ch === 'general'
         ? `${ICBC_PAPI_BASE}/finance/deposit/general/getNetValue`
         : `${ICBC_PAPI_BASE}/finance/deposit/consignment/getNetValueList`;
       try {
         const res = await httpRequest(url, {
-          method: 'POST', jsonBody: body, headers: icbcReqHeaders(),
+          method: 'POST', jsonBody: { prodId: code, pageIndex: 1, pageSize }, headers: icbcReqHeaders(),
           expectJson: true, timeoutMs: 20000, retries: 1, retryDelayMs: 800,
           domain: 'icbc', intervalMs: 200,
         });
         const p = parseIcbcNavList(res.json, nameHint);
-        if (p.points.length) { parsed = p; break; }
+        if (p.points.length) {
+          const allPts = new Map(p.points.map((pt) => [pt.date, pt]));
+          const totalPages = Math.min(4, Number(res.json && res.json.data && res.json.data.pages || 1) || 1);
+          if (needFull && totalPages > 1) {
+            for (let pg = 2; pg <= totalPages; pg++) {
+              if (wafCircuit || ctx.softStop()) break;
+              try {
+                const rPg = await httpRequest(url, {
+                  method: 'POST', jsonBody: { prodId: code, pageIndex: pg, pageSize }, headers: icbcReqHeaders(),
+                  expectJson: true, timeoutMs: 20000, retries: 1, retryDelayMs: 800,
+                  domain: 'icbc', intervalMs: 200,
+                });
+                const pPg = parseIcbcNavList(rPg.json, nameHint);
+                if (!pPg.points.length) break;
+                for (const pt of pPg.points) allPts.set(pt.date, pt);
+              } catch (ePg) {
+                if (ePg && ePg.waf) wafStreak++;
+                break;
+              }
+            }
+          }
+          const mergedPoints = Array.from(allPts.values()).sort((a, b) => cmpStr(a.date, b.date));
+          parsed = { ...p, points: mergedPoints, latest: mergedPoints[mergedPoints.length - 1] || p.latest };
+          break;
+        }
+        cleanEmptyChannels++;
       } catch (e) {
         if (e && e.waf) wafStreak++;
         if (wafStreak >= 20) { wafCircuit = true; break; }
@@ -1290,7 +1333,8 @@ async function collectIcbc(ctx) {
     part.curve_attempted[pk] = Date.now();
     if (parsed && parsed.points.length) {
       wafStreak = 0;
-      ctx.mergeCurve(pk, parsed.points, parsed.uk, Date.now(), cnt < 200);
+      ctx.mergeCurve(pk, parsed.points, parsed.uk, Date.now(), needFull);
+      if (needFull) part.curve_full_v2[pk] = Date.now();
       const last = pickEffectiveLast(parsed.points, parsed.latest, ctx.nowMs);
       const st = classifyRecencySt(last.date, ctx.nowMs);
       ctx.upsertRow('icbc', {
@@ -1302,9 +1346,12 @@ async function collectIcbc(ctx) {
       });
       ctx.applyCurveRow(pk, parsed.uk, { mgr: icbcManagerShort(enro), st, name: nameHint || undefined });
       stats.navFetched++;
-      if (cnt < 200) stats.curvesBackfilled++;
+      if (needFull) stats.curvesBackfilled++;
       ctx.markSubscribeProcessed(ctx.subscribeRawByKey.get(`icbc:${code}`));
     } else {
+      if (cleanEmptyChannels >= channels.length && cnt === 0) {
+        part.curve_empty[pk] = Date.now();
+      }
       stats.navFailed++;
     }
   });
@@ -1849,6 +1896,17 @@ export async function runMerge(args) {
     for (const [pk, ts] of Object.entries(p.curve_attempted || {})) {
       const m = curveMeta[pk] || {};
       m.attempted_ms = Math.max(Number(m.attempted_ms || 0), Number(ts || 0));
+      curveMeta[pk] = m;
+    }
+    for (const [pk, ts] of Object.entries(p.curve_full_v2 || {})) {
+      const m = curveMeta[pk] || {};
+      m.full_v2 = Math.max(Number(m.full_v2 || 0), Number(ts || 0));
+      delete m.empty_ms;
+      curveMeta[pk] = m;
+    }
+    for (const [pk, ts] of Object.entries(p.curve_empty || {})) {
+      const m = curveMeta[pk] || {};
+      m.empty_ms = Math.max(Number(m.empty_ms || 0), Number(ts || 0));
       curveMeta[pk] = m;
     }
     for (const [code, meta] of Object.entries(p.ccb_meta || {})) {

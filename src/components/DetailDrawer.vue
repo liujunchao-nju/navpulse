@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useApp } from '../runtime/useApp.js';
 import AppIcon from './AppIcon.vue';
 import LazyEChart from './LazyEChart.vue';
@@ -58,9 +58,10 @@ const CURVE_WINDOWS = [
   { label: '7天', value: '7d', days: 7, hintLabel: '近 7 天' },
   { label: '30天', value: '30d', days: 30, hintLabel: '近 30 天' },
   { label: '近1年', value: '1y', days: 366, hintLabel: '近 1 年' },
+  { label: '近3年', value: '3y', days: 1096, hintLabel: '近 3 年' },
+  { label: '全部', value: 'all', days: Infinity, hintLabel: '全部历史' },
 ];
 const curveWindow = ref('30d');
-const curveWindowOptions = CURVE_WINDOWS.map((w) => ({ label: w.label, value: w.value }));
 const hasEnoughCurve = computed(() => Array.isArray(d.value.series) && d.value.series.length >= 7);
 
 function dateToUtcMs(s) {
@@ -78,24 +79,51 @@ const validCurveRows = computed(() => {
   });
 });
 
+const curveSpanDays = computed(() => {
+  const all = validCurveRows.value;
+  if (all.length < 2) return 0;
+  return Math.max(0, (dateToUtcMs(all[all.length - 1].date) - dateToUtcMs(all[0].date)) / 86400000);
+});
+
+const curveWindowOptions = computed(() => {
+  const span = curveSpanDays.value;
+  const opts = CURVE_WINDOWS.slice(0, 3);
+  if (span > 1150) opts.push(CURVE_WINDOWS[3], CURVE_WINDOWS[4]);
+  else if (span > 400) opts.push(CURVE_WINDOWS[4]);
+  return opts.map((w) => ({ label: w.label, value: w.value }));
+});
+
+watch(curveWindowOptions, (opts) => {
+  if (!opts.some((o) => o.value === curveWindow.value)) {
+    curveWindow.value = '1y';
+  }
+});
+
 const windowedCurve = computed(() => {
   const all = validCurveRows.value;
-  if (!all.length) return { rows: [], hint: '' };
-  const cfg = CURVE_WINDOWS.find((w) => w.value === curveWindow.value) || CURVE_WINDOWS[1];
+  if (!all.length) return { rows: [], hint: '', spanDays: 0 };
+  const avail = curveWindowOptions.value;
+  const effVal = avail.some((o) => o.value === curveWindow.value) ? curveWindow.value : '1y';
+  const cfg = CURVE_WINDOWS.find((w) => w.value === effVal) || CURVE_WINDOWS[1];
   const endMs = dateToUtcMs(all[all.length - 1].date);
-  let rows = all.filter((r) => {
-    const diffDays = (endMs - dateToUtcMs(r.date)) / 86400000;
-    return diffDays >= 0 && diffDays <= cfg.days;
-  });
+  let rows = cfg.days === Infinity
+    ? all
+    : all.filter((r) => {
+      const diffDays = (endMs - dateToUtcMs(r.date)) / 86400000;
+      return diffDays >= 0 && diffDays <= cfg.days;
+    });
   let usedFallback = false;
   if (cfg.value === '7d' && rows.length < 2 && all.length >= 2) {
     rows = all.slice(-Math.min(5, all.length));
     usedFallback = true;
   }
+  const spanDays = rows.length >= 2
+    ? Math.max(0, (dateToUtcMs(rows[rows.length - 1].date) - dateToUtcMs(rows[0].date)) / 86400000)
+    : 0;
   const hint = usedFallback
     ? `近 7 天披露点不足 2 个 · 展示最近 ${rows.length} 个披露点`
     : `${cfg.hintLabel} · ${rows.length} 个披露点`;
-  return { rows, hint };
+  return { rows, hint, spanDays };
 });
 const windowedSeries = computed(() => windowedCurve.value.rows);
 const windowedCurveHint = computed(() => windowedCurve.value.hint);
@@ -104,7 +132,8 @@ const chartOption = computed(() => {
   const theme = app.state.theme; // 依赖主题触发曲线配色重算
   const dark = theme === 'dark';
   const rows = windowedSeries.value;
-  const dates = rows.map((r) => String(r.date || '').slice(5));
+  const showYear = windowedCurve.value.spanDays > 366;
+  const dates = rows.map((r) => String(r.date || '').slice(showYear ? 2 : 5));
   const vals = rows.map((r) => {
     if (isIncome.value) return Number(r.wanshou ?? r.value ?? 0);
     return Number(r.unit_nav ?? r.nav ?? r.value ?? 0);
