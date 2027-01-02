@@ -189,6 +189,8 @@ export function encodeCrossSectionItem(rec) {
       if (i === 0 || i === 1) ex[i] = v === null || v === undefined || v === '' ? null : String(v);
       else ex[i] = toNum(v);
     }
+    const dd60 = toNum(rec.ex[7]);
+    if (dd60 !== null) ex.push(dd60);
     if (ex.every((v) => v === null)) ex = null;
   }
   return [key, code, name, mgr, uk, nd, nav, w, y7, rk, st, src, ex];

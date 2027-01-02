@@ -34,14 +34,40 @@ const greeting = computed(() => {
   return '晚上好';
 });
 
+const hasHoldings = computed(() => {
+  if ((s.value.positions || []).length > 0 || Number(ys.value.total_count || 0) > 0) return true;
+  return (s.value.overview.positions || []).some((p) => Number(p.shares || 0) > 1e-6 || Number(p.market_value || 0) > 0.01);
+});
+
 const summaryLine = computed(() => {
   const total = Number(ys.value.total_count || 0);
   const upd = Number(ys.value.updated_count || 0);
-  if (!total) return '先在下方搜索框或「快速添加」把持有的产品加进来，记一笔后这里每天给你算收益。';
+  if (!total) return '还没记录持仓收益。可以先去挑一只适合自己的产品，买入后回来点「记一笔」，这里每天帮你算收益。';
   if (upd === 0) return `${todayMd.value || '昨日'}的净值暂未更新到昨天，一般晚间 20 点后陆续披露，不用着急。`;
   if (ys.value.is_yesterday_complete || upd >= total) return `${todayMd.value || '昨日'}已全部披露（${upd}/${total} 只），昨日已出收益合计如下。`;
   return `${todayMd.value || '昨日'}已披露 ${upd}/${total} 只，已出收益合计如下，其余披露后会自动补上。`;
 });
+
+function goPickerWith(patch) {
+  if (patch) app.setPickerFilter(patch);
+  app.go('picker');
+}
+
+function goStarter(kind) {
+  const baseReset = { keyword: '', manager: '', risk: '', horizon: '', onlyIncome: false, fundCategory: '', page: 1 };
+  if (kind === 'steady') {
+    goPickerWith({ ...baseReset, tab: 'ccb', steadyOnly: true, onlyOpen: true });
+  } else if (kind === 'fund') {
+    goPickerWith({ ...baseReset, tab: 'fund', steadyOnly: false });
+  } else if (kind === 'watch') {
+    goPickerWith({ ...baseReset, tab: 'watch', steadyOnly: false });
+  }
+}
+
+const quickToolsOpen = ref(typeof window !== 'undefined' ? window.innerWidth > 900 : true);
+function onQuickToggle(e) {
+  quickToolsOpen.value = !!(e && e.target && e.target.open);
+}
 
 const totalAssets = computed(() => {
   if (totals.value.total_assets !== undefined && totals.value.total_assets !== null) return totals.value.total_assets;
@@ -174,11 +200,6 @@ function pickDay(cell) {
 
 watch(calMonth, loadCalendar);
 onMounted(loadCalendar);
-
-const selectedDayHoldings = computed(() => {
-  if (!selectedDay.value) return [];
-  return (app.state.positions || []).slice().sort((a, b) => Number(b.market_value || 0) - Number(a.market_value || 0)).slice(0, 4);
-});
 </script>
 
 <template>
@@ -202,6 +223,18 @@ const selectedDayHoldings = computed(() => {
       </div>
     </section>
 
+    <!-- New buyer starter guide -->
+    <section v-if="!hasHoldings" class="card starter-card" data-testid="starter-guide-card">
+      <div class="starter-title">还没买？先去挑一挑</div>
+      <p class="starter-sub">先想清楚这笔钱多久要用、能接受多大波动。看好后复制产品代码去银行 App 或基金平台购买，本站不代买。</p>
+      <div class="starter-actions">
+        <button type="button" class="btn btn-primary" data-testid="starter-steady-btn" @click="goStarter('steady')">挑稳健理财</button>
+        <button type="button" class="btn btn-soft" data-testid="starter-fund-btn" @click="goStarter('fund')">挑公募基金</button>
+        <button type="button" class="btn btn-ghost" data-testid="starter-watch-btn" @click="goStarter('watch')">看我的自选</button>
+      </div>
+      <p class="muted xs" style="margin-top:10px">已经买过了？直接点「记一笔」记上持仓，每天自动帮你算收益。</p>
+    </section>
+
     <!-- Health notices -->
     <div v-for="n in visibleNotices" :key="n.text" class="notice-banner" :class="n.type === 'warn' ? 'notice-warn' : 'notice-info'">
       <AppIcon name="info" :size="16" />
@@ -210,48 +243,57 @@ const selectedDayHoldings = computed(() => {
     </div>
 
     <!-- Yesterday hero card -->
-    <section class="card hero-card" data-testid="yesterday-card">
-      <div class="hero-main">
-        <div class="hero-left">
-          <div class="hero-label">昨日收益<span class="hero-date">（基准日 {{ ys.target_date || ys.expected_date || '待确定' }}）</span></div>
-          <div class="hero-amount" :class="{ waiting: showWaiting }">
-            <span v-if="showWaiting" data-testid="waiting-text">等待披露</span>
-            <AnimatedMoney v-else :value="Number(ys.yesterday_settled_gain || 0)" signed colored :hide="hide" />
+    <section class="card hero-card" :class="{ 'hero-card-compact': !hasHoldings }" data-testid="yesterday-card">
+      <template v-if="hasHoldings">
+        <div class="hero-main">
+          <div class="hero-left">
+            <div class="hero-label">昨日收益<span class="hero-date">（基准日 {{ ys.target_date || ys.expected_date || '待确定' }}）</span></div>
+            <div class="hero-amount" :class="{ waiting: showWaiting }">
+              <span v-if="showWaiting" data-testid="waiting-text">等待披露</span>
+              <AnimatedMoney v-else :value="Number(ys.yesterday_settled_gain || 0)" signed colored :hide="hide" />
+            </div>
+            <div class="tag-row" style="margin-top:14px">
+              <span class="badge" :class="Number(ys.updated_count || 0) > 0 ? 'b-ok' : 'b-muted'">已更新 {{ ys.updated_count || 0 }}/{{ ys.total_count || 0 }} 只</span>
+              <span v-if="Number(ys.stale_count || 0) > 0" class="badge b-warn">待披露 {{ ys.stale_count }} 只</span>
+              <span v-if="ys.is_yesterday_complete" class="badge b-ok">昨日已完整披露</span>
+            </div>
+            <div class="latest-total-line">
+              <span>全部持仓最近一期收益合计：<strong class="num" :class="trendClass(ys.latest_gain_total)">{{ hide ? '••••' : (Number(ys.latest_gain_total || 0) >= 0 ? '+' : '') + '¥' + fmtMoney(ys.latest_gain_total) }}</strong></span>
+              <span class="muted xs">（含不同净值归属日，非全属昨天）</span>
+            </div>
           </div>
-          <div class="tag-row" style="margin-top:14px">
-            <span class="badge" :class="Number(ys.updated_count || 0) > 0 ? 'b-ok' : 'b-muted'">已更新 {{ ys.updated_count || 0 }}/{{ ys.total_count || 0 }} 只</span>
-            <span v-if="Number(ys.stale_count || 0) > 0" class="badge b-warn">待披露 {{ ys.stale_count }} 只</span>
-            <span v-if="ys.is_yesterday_complete" class="badge b-ok">昨日已完整披露</span>
-          </div>
-          <div class="latest-total-line">
-            <span>全部持仓最近一期收益合计：<strong class="num" :class="trendClass(ys.latest_gain_total)">{{ hide ? '••••' : (Number(ys.latest_gain_total || 0) >= 0 ? '+' : '') + '¥' + fmtMoney(ys.latest_gain_total) }}</strong></span>
-            <span class="muted xs">（含不同净值归属日，非全属昨天）</span>
+          <div class="hero-right">
+            <button type="button" class="btn btn-soft" @click="detailOpen = !detailOpen">
+              {{ detailOpen ? '收起明细' : '看明细' }} <AppIcon name="chevronDown" :size="15" :style="{ transform: detailOpen ? 'rotate(180deg)' : 'none', transition: 'transform 170ms' }" />
+            </button>
+            <div class="muted xs hero-side-note">按各产品实际净值归属日计算</div>
           </div>
         </div>
-        <div class="hero-right">
-          <button type="button" class="btn btn-soft" @click="detailOpen = !detailOpen">
-            {{ detailOpen ? '收起明细' : '看明细' }} <AppIcon name="chevronDown" :size="15" :style="{ transform: detailOpen ? 'rotate(180deg)' : 'none', transition: 'transform 170ms' }" />
-          </button>
-          <div class="muted xs hero-side-note">按各产品实际净值归属日计算</div>
-        </div>
-      </div>
 
-      <div class="collapse-grid" :class="{ 'is-open': detailOpen }">
-        <div class="collapse-grid-inner">
-          <div class="ys-detail">
-            <div v-if="!ys.items || !ys.items.length" class="muted small" style="padding:10px 0">暂无持仓收益明细。添加持仓并记一笔后，这里会逐只列出。</div>
-            <div v-for="(it, i) in ys.items" :key="it.key || i" class="ys-item">
-              <div class="ys-item-left">
-                <div class="strong ellipsis">{{ it.name }}</div>
-                <div class="muted xs">归属日 {{ it.val_date || '—' }} · {{ it.unit_kind === 'income' ? '现金类按万份收益估算' : '净值型按净值差计算' }}</div>
-              </div>
-              <div class="ys-item-right">
-                <AnimatedMoney :value="Number(it.latest_gain || 0)" signed :hide="hide" />
-                <span class="badge" :class="it.is_updated_to_yesterday ? 'b-ok' : 'b-warn'">{{ it.is_updated_to_yesterday ? '已更新至昨日' : '净值停在 ' + shortMd(it.val_date) }}</span>
+        <div class="collapse-grid" :class="{ 'is-open': detailOpen }">
+          <div class="collapse-grid-inner">
+            <div class="ys-detail">
+              <div v-if="!ys.items || !ys.items.length" class="muted small" style="padding:10px 0">暂无持仓收益明细。添加持仓并记一笔后，这里会逐只列出。</div>
+              <div v-for="(it, i) in ys.items" :key="it.key || i" class="ys-item">
+                <div class="ys-item-left">
+                  <div class="strong ellipsis">{{ it.name }}</div>
+                  <div class="muted xs">归属日 {{ it.val_date || '—' }} · {{ it.unit_kind === 'income' ? '现金类按万份收益估算' : '净值型按净值差计算' }}</div>
+                </div>
+                <div class="ys-item-right">
+                  <AnimatedMoney :value="Number(it.latest_gain || 0)" signed :hide="hide" />
+                  <span class="badge" :class="it.is_updated_to_yesterday ? 'b-ok' : 'b-warn'">{{ it.is_updated_to_yesterday ? '已更新至昨日' : '净值停在 ' + shortMd(it.val_date) }}</span>
+                </div>
               </div>
             </div>
           </div>
         </div>
+      </template>
+      <div v-else class="hero-empty-row">
+        <div>
+          <div class="hero-label">昨日收益</div>
+          <p class="muted small" style="margin-top:6px">记一笔持仓后，这里会显示昨日收益与每只产品的收益明细。</p>
+        </div>
+        <button type="button" class="btn btn-soft btn-sm" @click="app.openTxModal()">记一笔</button>
       </div>
     </section>
 
@@ -279,8 +321,8 @@ const selectedDayHoldings = computed(() => {
     </section>
 
     <!-- Chart + Allocation -->
-    <section class="grid-2-3">
-      <div class="card">
+    <section class="grid-2-3" :class="{ 'grid-single': !hasHoldings }">
+      <div v-if="hasHoldings" class="card">
         <div class="card-head">
           <div>
             <h2 class="card-title">收益曲线</h2>
@@ -355,24 +397,22 @@ const selectedDayHoldings = computed(() => {
         <transition name="fade">
           <div v-if="selectedDay" class="cal-detail-pop">
             <div class="row-between">
-              <strong class="small">{{ selectedDay }} 当日收益</strong>
+              <strong class="small">{{ selectedDay }} 当日合计收益</strong>
               <AnimatedMoney :value="Number(calMap[selectedDay] || 0)" signed :hide="hide" />
-            </div>
-            <div class="muted xs" style="margin-top:6px">
-              按当日已披露净值归属汇总。当前主要持仓参考：{{ selectedDayHoldings.map((p) => p.name).join('、') || '—' }}
             </div>
           </div>
         </transition>
       </div>
 
-      <div class="card quick-card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">快捷工具</h2>
-            <p class="card-sub">换机备份、批量录入常用入口</p>
-          </div>
-        </div>
-        <div class="quick-grid">
+      <details class="card quick-card quick-details" :open="quickToolsOpen" @toggle="onQuickToggle">
+        <summary class="quick-summary">
+          <span>
+            <strong class="quick-summary-title">数据导入与备份</strong>
+            <span class="muted xs quick-summary-sub">批量粘贴 · CSV 导入 · 备份换机 · 安装到桌面</span>
+          </span>
+          <AppIcon name="chevronDown" :size="16" class="muted quick-chevron" />
+        </summary>
+        <div class="quick-grid" style="margin-top:12px">
           <button type="button" class="quick-item" @click="app.openModal('pasteImport')">
             <span class="quick-ic"><AppIcon name="copy" :size="18" /></span>
             <span class="quick-txt"><strong>批量粘贴导入</strong><small>银行 App 文字一键识别</small></span>
@@ -394,7 +434,7 @@ const selectedDayHoldings = computed(() => {
             <AppIcon name="chevronRight" :size="15" class="muted" />
           </button>
         </div>
-      </div>
+      </details>
     </section>
 
     <footer class="app-footer-note">
@@ -405,4 +445,26 @@ const selectedDayHoldings = computed(() => {
 
 <style scoped>
 .cal-signal-dot { margin-top: 6px; }
+.starter-card { margin-bottom: 16px; background: linear-gradient(135deg, var(--primary-soft, rgba(30,58,95,0.07)), var(--surface)); border: 1px solid var(--border); }
+.starter-title { font-size: 18px; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+.starter-sub { font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-top: 6px; }
+.starter-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.hero-card-compact { padding-top: 16px; padding-bottom: 16px; }
+.hero-empty-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.grid-single { grid-template-columns: 1fr; }
+.quick-details { align-self: start; }
+.quick-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; list-style: none; user-select: none; }
+.quick-summary::-webkit-details-marker { display: none; }
+.quick-summary-title { display: block; font-size: 15px; font-weight: 650; color: var(--text); }
+.quick-summary-sub { display: block; margin-top: 3px; line-height: 1.4; }
+.quick-chevron { transition: transform 220ms var(--ease-spring, cubic-bezier(0.32, 0.72, 0, 1)); }
+.quick-details[open] .quick-chevron { transform: rotate(180deg); }
+@media (max-width: 900px) {
+  .starter-card { padding: 16px 14px; }
+  .starter-title { font-size: 16.5px; }
+  .starter-actions .btn { flex: 1 1 auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quick-chevron { transition: none; }
+}
 </style>

@@ -81,21 +81,20 @@ export function getOfficial7d(item) {
 
 export function intervalLabel(item, interval = '7d') {
   const iv = RANGE_FIELD[interval] ? interval : '7d';
-  if (isIncomeItem(item)) {
-    if (iv === '7d') return '7日年化';
-    return (RANGE_LABEL[iv] || '近7日') + '折算';
+  // 普通净值型公募基金：4 格一律为实际区间涨跌幅（非年化）
+  if (isFundItem(item) && !isIncomeItem(item)) {
+    return (RANGE_LABEL[iv] || '近7日') + '涨跌';
   }
-  if (iv === '7d') {
-    const r7 = pickField(item, 'ret_7d_pct');
-    if (r7 === null && getOfficial7d(item) !== null) return '7日年化';
-    return '近7日折算';
-  }
-  const short = RANGE_LABEL[iv] || '近7日';
-  return isFundItem(item) ? short + '涨跌' : short + '折算';
+  if (intervalCaliber(item, iv) === 'official_7d') return '7日年化';
+  return (RANGE_LABEL[iv] || '近7日') + '折算年化';
 }
 
 export function getIntervalValue(item, interval = '7d') {
   const iv = RANGE_FIELD[interval] ? interval : '7d';
+  if (isFundItem(item) && !isIncomeItem(item)) {
+    // 净值型公募绝不回退官方 7 日年化充当「区间涨跌」，缺失即 null 排末尾
+    return pickField(item, RANGE_FIELD[iv]);
+  }
   if (isIncomeItem(item) && iv === '7d') {
     const y = getOfficial7d(item);
     return y !== null ? y : pickField(item, 'ret_7d_pct');
@@ -105,16 +104,23 @@ export function getIntervalValue(item, interval = '7d') {
   return v;
 }
 
-// 判断当前展示值的口径类型：official_7d（现金类官方7日年化）/ annualized（历史净值折算年化）/ change（基金区间涨跌）
+// 判断当前展示值的口径类型：official_7d（官方披露的7日年化）/ annualized（自算或历史净值折算年化）/ change（基金实际区间涨跌，非年化）
 export function intervalCaliber(item, interval = '7d') {
   const iv = RANGE_FIELD[interval] ? interval : '7d';
-  if (isIncomeItem(item) && iv === '7d') return 'official_7d';
+  if (isFundItem(item) && !isIncomeItem(item)) return 'change';
+  if (isIncomeItem(item) && iv === '7d') return getOfficial7d(item) !== null ? 'official_7d' : 'annualized';
   if (iv === '7d') {
     const r7 = pickField(item, 'ret_7d_pct');
     if (r7 === null && getOfficial7d(item) !== null) return 'official_7d';
     return 'annualized';
   }
-  return isFundItem(item) ? 'change' : 'annualized';
+  return 'annualized';
+}
+
+export function caliberHintText(caliber) {
+  if (caliber === 'official_7d') return '官方披露';
+  if (caliber === 'change') return '区间涨跌（非年化）';
+  return '自算/估算';
 }
 
 export function getYield7SortValue(item) {
@@ -122,6 +128,7 @@ export function getYield7SortValue(item) {
     const y = getOfficial7d(item);
     return y !== null ? y : pickField(item, 'ret_7d_pct');
   }
+  if (isFundItem(item)) return pickField(item, 'ret_7d_pct');
   const r7 = pickField(item, 'ret_7d_pct');
   return r7 !== null ? r7 : getOfficial7d(item);
 }
@@ -184,6 +191,146 @@ export function fmtDrawdown(metrics, seriesLength) {
   return v === null ? '—' : v.toFixed(2) + '%';
 }
 
+// 回撤白话金额估算：-1.20% -> '10万元从高点回撤约 ¥1,200'；数据不足返回空串
+export function fmtDrawdownMoney(pct, principal = 100000) {
+  const n = numOrNull(pct);
+  const p = numOrNull(principal);
+  if (n === null || p === null || p <= 0) return '';
+  const pText = p >= 10000 && p % 10000 === 0
+    ? (p / 10000) + '万元'
+    : Number(p.toFixed(2)).toLocaleString('zh-CN') + '元';
+  const amt = Math.round(Math.abs(n) / 100 * p);
+  return pText + '从高点回撤约 ¥' + amt.toLocaleString('zh-CN');
+}
+
+export function riskLabelWithHint(rk) {
+  const raw = String(rk === null || rk === undefined ? '' : rk).trim().toUpperCase();
+  const m = raw.match(/R([1-5])/);
+  const key = m ? 'R' + m[1] : raw;
+  const map = { R1: 'R1 低风险', R2: 'R2 中低风险', R3: 'R3 中风险', R4: 'R4 中高风险', R5: 'R5 高风险' };
+  return map[key] || (rk ? String(rk) : '');
+}
+
+export function riskCaution(rk) {
+  const raw = String(rk === null || rk === undefined ? '' : rk).trim().toUpperCase();
+  const m = raw.match(/R([1-5])/);
+  const key = m ? 'R' + m[1] : raw;
+  if (key === 'R1') return '低风险，波动极小';
+  if (key === 'R2') return '仍可能小幅波动或亏本金';
+  if (key === 'R3' || key === 'R4' || key === 'R5') return '存在一定本金亏损可能';
+  return '风险等级未披露，以产品页说明为准';
+}
+
+// 仅按名称与 unit_kind 归类公募基金：money / bond / index / equity / other
+export function classifyFundCategory(item) {
+  if (!item) return 'other';
+  const uk = item.unit_kind || (item.metrics && item.metrics.unit_kind) || '';
+  if (uk === 'income') return 'money';
+  const name = String(item.title || item.name || '');
+  const upper = name.toUpperCase();
+  if (!name) return 'other';
+  if (name.includes('货币') || name.includes('余额宝')) return 'money';
+  // 同业存单、纯债、短债、债券等归债券（先于指数判断，避免「同业存单指数基金」「债券指数」误入指数）
+  if (name.includes('同业存单') || name.includes('债')) return 'bond';
+  const indexKeys = ['指数', 'ETF', '联接', '沪深', '中证', '创业板', '纳斯达克', '标普', '红利', '科创', '纳指', '上证', '深证', '恒生', 'MSCI'];
+  if (indexKeys.some((k) => upper.includes(k.toUpperCase()))) return 'index';
+  const equityKeys = ['股票', '混合', '成长', '价值', '主题', '权益'];
+  if (equityKeys.some((k) => name.includes(k))) return 'equity';
+  return 'other';
+}
+
+function durationsFromTerm(text) {
+  const s = String(text || '');
+  const collect = (re) => {
+    const rx = new RegExp(re.source, 'g');
+    let m, max = null;
+    while ((m = rx.exec(s))) {
+      const v = Number(m[1]);
+      if (Number.isFinite(v)) max = max === null ? v : Math.max(max, v);
+    }
+    return max;
+  };
+  let months = collect(/(\d+(?:\.\d+)?)\s*个?月(?!份)/);
+  if (s.includes('半年')) months = months === null ? 6 : Math.max(months, 6);
+  const days = collect(/(\d+(?:\.\d+)?)\s*天/);
+  const years = collect(/(\d+(?:\.\d+)?)\s*年/);
+  return { days, months, years, hasExplicit: days !== null || months !== null || years !== null };
+}
+
+function durationsFromLockupName(name) {
+  const s = String(name || '');
+  const pairs = [];
+  const pushMatches = (re) => {
+    const rx = new RegExp(re.source, 'g');
+    let m;
+    while ((m = rx.exec(s))) pairs.push({ n: Number(m[1]), u: m[2] });
+  };
+  pushMatches(/(\d+(?:\.\d+)?)\s*(天|个?月|年)\s*(?:持有|封闭|定开|锁定)/);
+  pushMatches(/(?:持有期|封闭期|锁定期)\s*(\d+(?:\.\d+)?)\s*(天|个?月|年)/);
+  if (!pairs.length) return { days: null, months: null, years: null, hasExplicit: false };
+  const maxU = (fn) => pairs.filter(fn).reduce((a, b) => (a === null ? b.n : Math.max(a, b.n)), null);
+  return {
+    days: maxU((x) => x.u === '天'),
+    months: maxU((x) => x.u !== '天' && x.u !== '年'),
+    years: maxU((x) => x.u === '年'),
+    hasExplicit: true,
+  };
+}
+
+// 资金使用时间匹配：''（不限）/ liquid（随时要用）/ short（1~3个月）/ long（半年以上）
+// 缺失期限信息不硬归类，仅按名称保守判断
+export function matchHorizon(item, horizon) {
+  const h = String(horizon || '');
+  if (!h) return true;
+  if (!item) return false;
+  const ci = item.cross_info || item.ci || {};
+  const term = String(item.term_text || ci.term_text || '');
+  const name = String(item.title || item.name || '');
+  const uk = item.unit_kind || (item.metrics && item.metrics.unit_kind) || '';
+  const text = term + ' ' + name;
+  const isLiquidName = /活期|日开|t\+0|天天|现金管理|每日开放|每日申赎/i.test(text);
+  const isCashLike = uk === 'income' || classifyFundCategory(item) === 'money' || isLiquidName;
+  const dur = (() => {
+    const t = durationsFromTerm(term);
+    return t.hasExplicit ? t : durationsFromLockupName(name);
+  })();
+
+  if (h === 'liquid') {
+    // 明确标注了锁定期限（>1 天）的产品绝不归入「随时要用」，即便为现金类或名称带关键字
+    const explicitLockup = dur.hasExplicit && (
+      (dur.days !== null && dur.days > 1) ||
+      (dur.months !== null && dur.months > 0) ||
+      (dur.years !== null && dur.years > 0)
+    );
+    if (explicitLockup) return false;
+    return isCashLike || isLiquidName;
+  }
+  if (h === 'short') {
+    if (dur.hasExplicit) {
+      if (dur.days !== null) return dur.days <= 95 && (dur.months === null || dur.months <= 3);
+      if (dur.months !== null) return dur.months >= 1 && dur.months <= 3;
+      return false;
+    }
+    if (/(?:[123]\s*(?:~|～|-|至)\s*3\s*个?月|[123]\s*个?月\s*(?:持有|定开|封闭))/.test(text)) return true;
+    if (name.includes('短债')) return true;
+    return false;
+  }
+  if (h === 'long') {
+    if (dur.hasExplicit) {
+      if (dur.days !== null) return dur.days >= 180;
+      if (dur.months !== null) return dur.months >= 6;
+      if (dur.years !== null) return dur.years >= 1;
+      return false;
+    }
+    if (isCashLike) return false;
+    const cat = classifyFundCategory(item);
+    if (cat === 'bond') return !name.includes('短债') && !name.includes('同业存单');
+    if (cat === 'index' || cat === 'equity') return true;
+    return false;
+  }
+  return true;
+}
+
 export function pickerItemMetrics(item, interval = '7d') {
   const iv = RANGE_FIELD[interval] ? interval : '7d';
   const income = isIncomeItem(item);
@@ -203,6 +350,7 @@ export function pickerItemMetrics(item, interval = '7d') {
     secondaryValue: subValue,
     secondaryText: fmtPct(subValue, 2),
     caliber: intervalCaliber(item, subIv),
+    caliberHint: caliberHintText(intervalCaliber(item, subIv)),
     termText: termText || '',
     minBuy: numOrNull(minBuyRaw),
     minBuyText: fmtMinBuy(minBuyRaw),
@@ -211,9 +359,9 @@ export function pickerItemMetrics(item, interval = '7d') {
 }
 
 export function caliberSummary(item) {
-  if (isIncomeItem(item)) return '现金管理类：万份收益 + 7日年化（官方披露或近7日万份复利自算）';
-  if (isFundItem(item)) return '公募基金：近7日为折算年化，近1/3月/1年为区间净值涨跌幅（非年化）';
-  return '银行理财：近7日/1月/3月/1年为历史净值折算年化（非承诺收益）';
+  if (isIncomeItem(item)) return '现金管理类：万份收益 + 7日年化（官方披露优先，缺官方披露时回退自算/估算年化）';
+  if (isFundItem(item) && !isIncomeItem(item)) return '公募基金：近7日/1月/3月/1年均为实际区间涨跌幅（非年化）';
+  return '银行理财：近7日/1月/3月/1年折算年化（历史净值折算，自算/估算，非承诺收益）';
 }
 
 export function intervalMetricRows(item, opts = {}) {
@@ -228,7 +376,7 @@ export function intervalMetricRows(item, opts = {}) {
       value: v,
       text: fmtPct(v, 2),
       caliber,
-      hint: caliber === 'change' ? '区间涨跌' : caliber === 'official_7d' ? '官方披露' : '折算年化',
+      hint: caliber === 'change' ? '区间涨跌' : caliber === 'official_7d' ? '官方披露' : '自算/估算',
     };
   });
 }

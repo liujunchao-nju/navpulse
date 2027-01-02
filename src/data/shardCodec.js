@@ -106,6 +106,7 @@ export function decodeCrossRow(row) {
     ret_3m_pct: ex[4] !== undefined && ex[4] !== null && ex[4] !== '' && Number.isFinite(Number(ex[4])) ? Number(ex[4]) : null,
     ret_1y_pct: ex[5] !== undefined && ex[5] !== null && ex[5] !== '' && Number.isFinite(Number(ex[5])) ? Number(ex[5]) : null,
     ret_7d_pct: ex[6] !== undefined && ex[6] !== null && ex[6] !== '' && Number.isFinite(Number(ex[6])) ? Number(ex[6]) : null,
+    drawdown_60d_pct: ex[7] !== undefined && ex[7] !== null && ex[7] !== '' && Number.isFinite(Number(ex[7])) ? Number(ex[7]) : null,
     raw: row,
   };
 }

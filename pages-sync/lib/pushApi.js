@@ -70,7 +70,9 @@ async function fetchStaticDigest(urls) {
       });
       if (!r.ok) continue;
       const j = await r.json();
-      if (j && j.items && typeof j.items === 'object') return { source: url, items: j.items };
+      if (j && j.items && typeof j.items === 'object') {
+        return { source: url, items: j.items, alerts: Array.isArray(j.alerts) ? j.alerts : [] };
+      }
     } catch (_e) {}
   }
   return null;
@@ -115,6 +117,7 @@ export async function runStaticMarketNotify(env, opts = {}) {
   let digest = await fetchStaticDigest(urls);
   let digestSource = digest ? digest.source : '';
   let digestItems = digest ? digest.items : null;
+  const digestAlerts = digest && Array.isArray(digest.alerts) ? digest.alerts : [];
 
   if (!digestItems && opts.allowD1Fallback) {
     const allKeys = new Set();
@@ -225,7 +228,63 @@ export async function runStaticMarketNotify(env, opts = {}) {
       }
     }
   }
-  return { checked, notified, baselineSet, cleaned, written, source: digestSource };
+
+  // 数据源连续停更 / 异常主动告警（按来源独立 CAS 认领、24h 去重，全部失败自动回滚不吞冷却）
+  let sysAlertsSent = 0;
+  if (digestAlerts.length > 0 && rows.length > 0) {
+    try {
+      const nowMs = Date.now();
+      const cooldownMs = 24 * 3600 * 1000;
+      const cutoffIso = new Date(nowMs - cooldownMs).toISOString();
+      const nowIso = new Date(nowMs).toISOString();
+      const claimId = nowMs.toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      const claimedAlerts = [];
+      for (const a of digestAlerts) {
+        if (!a || !a.provider) continue;
+        const cfgKey = 'sys_alert:' + String(a.provider).replace(/[^a-z0-9_]/gi, '').slice(0, 24);
+        const claimVal = JSON.stringify({ as_of: a.as_of || '', sent_ms: nowMs, claim: claimId });
+        const claimRes = await env.SYNC_DB.prepare(
+          'INSERT INTO pub_config (k, v, updated_at) VALUES (?, ?, ?) ' +
+          'ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at ' +
+          'WHERE pub_config.updated_at IS NULL OR pub_config.updated_at <= ?'
+        ).bind(cfgKey, claimVal, nowIso, cutoffIso).run();
+        if (claimRes && claimRes.meta && Number(claimRes.meta.changes || 0) > 0) {
+          claimedAlerts.push({ alert: a, cfgKey, claimVal });
+        }
+      }
+      if (claimedAlerts.length > 0) {
+        const names = claimedAlerts.map((x) => x.alert.label || x.alert.provider).join('、');
+        const firstMsg = claimedAlerts[0].alert.message || `${names} 数据源采集异常`;
+        const sysPayload = {
+          title: 'NavPulse 数据源巡检告警',
+          body: claimedAlerts.length > 1 ? `${names} 等 ${claimedAlerts.length} 个数据源异常或停更，请检查采集日志。` : firstMsg,
+          url: './#/picker',
+          tag: 'navpulse-sys-alert-' + today,
+        };
+        for (const s of rows) {
+          try {
+            const r = await sendWebPush({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, sysPayload, vapid.publicKey, vapid.privateJwk);
+            if (r && r.gone) {
+              await env.SYNC_DB.prepare('DELETE FROM push_subs WHERE endpoint = ?').bind(s.endpoint).run();
+              cleaned++;
+            } else if (r && r.ok) {
+              sysAlertsSent++;
+            }
+          } catch (_e) {}
+        }
+        // 全部订阅推送均失败时，按 claim 标识原子回滚冷却，供下次重试
+        if (sysAlertsSent === 0) {
+          for (const x of claimedAlerts) {
+            try {
+              await env.SYNC_DB.prepare('DELETE FROM pub_config WHERE k = ? AND v = ?').bind(x.cfgKey, x.claimVal).run();
+            } catch (_e2) {}
+          }
+        }
+      }
+    } catch (_e) {}
+  }
+
+  return { checked, notified, baselineSet, cleaned, written, sysAlertsSent, source: digestSource };
 }
 
 export async function handlePushApi(request, env) {

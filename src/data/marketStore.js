@@ -2,7 +2,7 @@
 // 严格遵循 src/contracts/SHARDS.md 与 INTERFACES.md 第 5 节
 import { bucketOf, unpackCurve, decodeCrossRow, crossRowToInstrumentParts } from './shardCodec.js';
 import { cacheGet, cacheSet, cachePruneShards } from './persistentCache.js';
-import { getSortValue } from './metricPresentation.js';
+import { getSortValue, classifyFundCategory, matchHorizon } from './metricPresentation.js';
 
 export const DEFAULT_PRIMARY_SHARDS = 'https://navpulse-market.pages.dev/';
 export const DEFAULT_SYNC_API = 'https://navpulse-sync-web.pages.dev';
@@ -620,6 +620,8 @@ export function createMarketStore(options = {}) {
         ret_1m_pct: c.ret_1m_pct,
         ret_3m_pct: c.ret_3m_pct,
         ret_1y_pct: c.ret_1y_pct,
+        drawdown_60d_pct: c.drawdown_60d_pct,
+        metrics: c.drawdown_60d_pct !== null ? { drawdown_60d_pct: c.drawdown_60d_pct, as_of: c.nav_date } : undefined,
         term_text: c.term_text || '',
         min_buy: c.min_buy,
         reg_code: c.reg_code || '',
@@ -895,6 +897,12 @@ export function createMarketStore(options = {}) {
       const kw = String(filter.keyword || '').trim().toLowerCase();
       const onlyOpen = filter.only_open !== false; // 默认只看开放中/可购，除调用方显式关闭
       const sortBy = filter.sort_by || 'date';
+      const riskLevelList = Array.isArray(filter.risk_levels)
+        ? filter.risk_levels.map(String).filter(Boolean)
+        : String(filter.risk_levels || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const riskLevelsSet = riskLevelList.length ? new Set(riskLevelList) : null;
+      const fundCategory = String(filter.fund_category || '').trim();
+      const horizon = String(filter.horizon || '').trim();
       const out = [];
       const riskSet = new Set();
       for (const g of groups) {
@@ -908,11 +916,18 @@ export function createMarketStore(options = {}) {
             if (r[9]) riskSet.add(String(r[9]));
             if (filter.manager && String(r[3] || '').indexOf(filter.manager) < 0) continue;
             if (filter.risk_level && String(r[9] || '') !== filter.risk_level) continue;
+            if (riskLevelsSet && !riskLevelsSet.has(String(r[9] || ''))) continue;
             if (filter.unit_kind === 'income' && r[4] !== 'income') continue;
             if (filter.unit_kind === 'nav' && r[4] === 'income') continue;
             if (kw) {
               const txt = `${r[2]} ${r[1]} ${r[3]}`.toLowerCase();
               if (!txt.includes(kw)) continue;
+            }
+            if (fundCategory || horizon) {
+              const ex = Array.isArray(r[12]) ? r[12] : [];
+              const probe = { provider_key: r[0], provider: r[11], name: r[2], title: r[2], unit_kind: r[4], term_text: ex[1] || '' };
+              if (fundCategory && classifyFundCategory(probe) !== fundCategory) continue;
+              if (horizon && !matchHorizon(probe, horizon)) continue;
             }
             const c = this._rowToCandidate(r);
             if (c) out.push(c);
@@ -955,6 +970,12 @@ export function createMarketStore(options = {}) {
       // getCrossSection 截断 limit 200，分布统计应全量算：直接对匹配全集取值（内部再拉一次无分页轻量集合）
       const groups = res.groups || [];
       const vals = [];
+      const riskLevelList = Array.isArray(filter.risk_levels)
+        ? filter.risk_levels.map(String).filter(Boolean)
+        : String(filter.risk_levels || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const riskLevelsSet = riskLevelList.length ? new Set(riskLevelList) : null;
+      const fundCategory = String(filter.fund_category || '').trim();
+      const horizon = String(filter.horizon || '').trim();
       for (const g of groups) {
         const arr = this._crossParts.get(g) || [];
         for (const part of arr) {
@@ -966,6 +987,13 @@ export function createMarketStore(options = {}) {
             if (filter.unit_kind === 'income' && r[4] !== 'income') continue;
             if (filter.manager && String(r[3] || '').indexOf(filter.manager) < 0) continue;
             if (filter.risk_level && String(r[9] || '') !== filter.risk_level) continue;
+            if (riskLevelsSet && !riskLevelsSet.has(String(r[9] || ''))) continue;
+            if (fundCategory || horizon) {
+              const ex = Array.isArray(r[12]) ? r[12] : [];
+              const probe = { provider_key: r[0], provider: r[11], name: r[2], title: r[2], unit_kind: r[4], term_text: ex[1] || '' };
+              if (fundCategory && classifyFundCategory(probe) !== fundCategory) continue;
+              if (horizon && !matchHorizon(probe, horizon)) continue;
+            }
             const kw = String(filter.keyword || '').trim().toLowerCase();
             if (kw && !`${r[2]} ${r[1]} ${r[3]}`.toLowerCase().includes(kw)) continue;
             // 7日年化只对万份收益型（income）计算分位，口径纯净

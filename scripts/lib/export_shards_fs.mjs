@@ -15,6 +15,8 @@ import {
   sha256Hex,
   bjParts,
   formatBjDateTime,
+  dayNum,
+  isIsoDate,
 } from '../../collector-worker/src/lib/codec.js';
 import {
   buildPostingsForBatch,
@@ -401,6 +403,33 @@ export async function exportShardsToDir({
   });
   const healthArr = healthKeys.map((k) => healthMap[k]);
 
+  // ---- 数据源停更 / 异常主动告警（连续 >=5 个自然日 ≈ 3 个交易日无推进，或状态 error/stale）----
+  const CORE_ALERT_LABELS = {
+    fund: '公募基金', ccb: '建设银行', icbc: '工商银行', cmb: '招商银行', bocwm: '中银理财',
+  };
+  const todayDay = isIsoDate(todayBj) ? dayNum(todayBj) : 0;
+  const alerts = [];
+  for (const h of healthArr) {
+    if (!h || !CORE_ALERT_LABELS[h.provider]) continue;
+    const asOf = String(h.as_of || '').slice(0, 10);
+    const staleDays = (todayDay && isIsoDate(asOf)) ? Math.max(0, todayDay - dayNum(asOf)) : null;
+    const isErr = h.status === 'error' || h.status === 'stale';
+    const isStale = staleDays !== null && staleDays >= 5;
+    if (isErr || isStale) {
+      alerts.push({
+        provider: h.provider,
+        label: CORE_ALERT_LABELS[h.provider],
+        severity: isErr || (staleDays !== null && staleDays >= 7) ? 'error' : 'warn',
+        status: h.status || 'unknown',
+        as_of: asOf,
+        stale_days: staleDays,
+        message: isStale
+          ? `${CORE_ALERT_LABELS[h.provider]}已连续 ${staleDays} 天未推进净值（最新 ${asOf}）`
+          : `${CORE_ALERT_LABELS[h.provider]}采集状态异常（${h.status}）：${String(h.message || '').slice(0, 80)}`,
+      });
+    }
+  }
+
   // ---- manifest.json ----
   let csTotal = 0;
   for (const g of allGroupNames) csTotal += Number(csOut[g].count || 0);
@@ -421,10 +450,11 @@ export async function exportShardsToDir({
     curve_buckets: { count: CURVE_BUCKET_COUNT, hashes: curveHashes },
     aliases: { hash: aliasHash },
     sources_health: healthArr,
+    alerts,
     stats: { cross_section_total: csTotal, curve_total: curveTotal },
   };
 
-  // ---- push-digest.json（仅 nd 非空且 nd <= todayBj 且具备有效报价数值的条目）----
+  // ---- push-digest.json（仅 nd 非空且 nd <= todayBj 且具备有效报价数值的条目 + 系统巡检告警）----
   const pushItems = {};
   for (const r of allItems) {
     const nd = typeof r[5] === 'string' ? r[5] : '';
@@ -437,7 +467,7 @@ export async function exportShardsToDir({
       pushItems[r[0]] = [nd, `n:${r[6]}`, r[2]];
     }
   }
-  const pushDigest = { version, generated_at: generatedAt, items: pushItems };
+  const pushDigest = { version, generated_at: generatedAt, items: pushItems, alerts };
 
   // ---- 顶层最新副本（先清理旧的顶层分片目录，杜绝残留过期桶/块）----
   for (const sub of ['cs', 'curves', 'search']) {
@@ -463,6 +493,8 @@ export async function exportShardsToDir({
     max_curve_points: maxCurvePoints,
     groups: Object.fromEntries(allGroupNames.map((g) => [g, csOut[g].count])),
     releases_kept: Array.from(keepSet).sort(cmpStr),
+    alerts_count: alerts.length,
+    alerts,
   };
   writeJsonFile(summaryPath, { ok: false, ...baseSummary });
   const files = walkFiles(outDir, outDir);

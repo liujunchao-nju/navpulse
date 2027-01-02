@@ -154,6 +154,34 @@ jobs:
           npx --yes wrangler@4 pages deploy market_out --project-name=navpulse-market --branch=main --commit-dirty=true
           echo "deployed=true" >> "$GITHUB_OUTPUT"
 
+      - name: Write job summary & emit stale-source warnings
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            if (!fs.existsSync("market_out/build_summary.json")) process.exit(0);
+            const s = JSON.parse(fs.readFileSync("market_out/build_summary.json", "utf8"));
+            const lines = [
+              "### NavPulse 全市场采集发布摘要",
+              `- 版本：\`${s.version}\`（${s.generated_at} ${s.generated_tz}）`,
+              `- 总产品：**${s.cross_section_total}** ｜ 历史曲线：**${s.curve_total}**（上限 ${s.max_curve_points} 点）`,
+              `- 分组：\`${JSON.stringify(s.groups)}\``,
+            ];
+            const alerts = Array.isArray(s.alerts) ? s.alerts : [];
+            if (alerts.length) {
+              lines.push("", "#### ⚠️ 数据源停更 / 异常告警");
+              for (const a of alerts) {
+                lines.push(`- **${a.label || a.provider}**（${a.severity}）：${a.message}`);
+                console.log(`::warning title=NavPulse 数据源告警::${a.message}`);
+              }
+            } else {
+              lines.push("- 健康巡检：全部主力数据源正常，无停更告警");
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            }
+          '
+
       - name: Trigger Web Push market notify callback
         if: steps.cf_deploy.outcome == 'success' && steps.cf_deploy.outputs.deployed == 'true'
         continue-on-error: true

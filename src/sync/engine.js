@@ -1,6 +1,6 @@
 import { encryptOpsPayload, decryptOpsPayload, randomUuid } from './crypto.js';
 import { nextHLC, maxHLC } from './hlc.js';
-import { applyOperationsBatch, cleanStateForExport, stableStringify } from './reducer.js';
+import { applyOperationsBatch, cleanStateForExport, mergeStates, stableStringify } from './reducer.js';
 
 const SYNC_COLLECTIONS = [
   ['transactions', 'tx'], ['accounts', 'account'], ['instruments_extra', 'instrument_extra'],
@@ -265,10 +265,33 @@ export function createSyncEngine(config) {
     const kLastSeq = 'sync_last_seq' + kvSuffix;
     const kShadow = 'sync_shadow' + kvSuffix;
     const kLastHlc = 'sync_last_hlc' + kvSuffix;
+    const kCompactSkipSeq = 'sync_compact_skip_seq' + kvSuffix;
     const nowMs = typeof o.nowMs === 'number' ? o.nowMs : nowImpl();
     let pulled = 0, pushed = 0, conflicts = [], kvDeferredCount = 0;
     const lastSeqBefore = Number((await readScopedKv(storage, 'sync_last_seq', kvSuffix)) || 0);
+    const compactSkipSeq = Number((await readScopedKv(storage, 'sync_compact_skip_seq', kvSuffix)) || 0);
+    const compactThreshold = cfg.compactThreshold !== undefined ? Number(cfg.compactThreshold) : 2000;
     emit({ syncing: true, error: null, errorMessage: null });
+
+    async function tryUploadCheckpoint(uptoSeq, remoteCpSeq, snapSourceState, dekObj, hdrsJson) {
+      if (!(compactThreshold > 0 && uptoSeq > 0 && (uptoSeq - remoteCpSeq) >= compactThreshold)) return;
+      if (compactSkipSeq >= uptoSeq) return; // 曾报 413 超限，退避直至序号继续增长或手动处理
+      try {
+        const snapState = Object.assign({}, snapSourceState || {});
+        if (Array.isArray(snapState._applied_op_ids) && snapState._applied_op_ids.length > 500) {
+          snapState._applied_op_ids = snapState._applied_op_ids.slice(-500);
+        }
+        const payloadEnc = await encryptOpsPayload({ kind: 'v2_checkpoint', v: 1, upto_seq: uptoSeq, state: snapState }, dekObj);
+        const cpPut = await fetchImpl(baseUrl + '/checkpoint', {
+          method: 'PUT',
+          headers: hdrsJson,
+          body: JSON.stringify({ upto_seq: uptoSeq, payload_enc: payloadEnc, compact: true }),
+        });
+        if (cpPut && cpPut.status === 413) {
+          try { await storage.setKV(kCompactSkipSeq, uptoSeq); } catch (_e2) {}
+        }
+      } catch (_e) { /* 压缩为后台静默优化，失败不影响正常同步 */ }
+    }
 
     try {
       const headers = await authHeaders(false);
@@ -282,6 +305,8 @@ export function createSyncEngine(config) {
       }
       const head = await headResp.json();
       const remoteLatest = Number(head && head.latest_seq) || 0;
+      const remoteCheckpointSeq = Number(head && head.checkpoint_seq) || 0;
+      const remoteMinOpSeq = Number(head && head.min_op_seq) || 0;
 
       if (remoteLatest <= lastSeqBefore) {
         const outboxNow = await storage.getOutbox();
@@ -291,6 +316,10 @@ export function createSyncEngine(config) {
           const probeHlc = { last: maxFieldHlc(curState) };
           const diff = computeLocalDiffOps(curState, shadow, probeHlc, deviceId, nowMs, o);
           if (diff.length === 0) {
+            if (compactThreshold > 0 && remoteLatest > 0 && (remoteLatest - remoteCheckpointSeq) >= compactThreshold) {
+              const dekCompact = await cfg.getDEK();
+              await tryUploadCheckpoint(remoteLatest, remoteCheckpointSeq, curState, dekCompact, await authHeaders(true));
+            }
             const doneSt = emit({
               ok: true, authorized: true, unauthorized: false, syncing: false,
               last_seq: Math.max(lastSeqBefore, remoteLatest), last_sync_at: new Date(nowMs).toISOString(),
@@ -307,6 +336,43 @@ export function createSyncEngine(config) {
       const pulledOps = [];
       let sinceSeq = lastSeqBefore;
       let maxSeqPulled = lastSeqBefore;
+      let checkpointSnapState = null;
+
+      // 当服务端已裁剪掉 lastSeqBefore 之后的旧操作时，拉取快照是强制要求（失败严禁推进游标）
+      const mustBootstrapFromCheckpoint = remoteMinOpSeq > 1 && lastSeqBefore < remoteMinOpSeq - 1;
+      const preferCheckpointBootstrap = remoteCheckpointSeq > lastSeqBefore && lastSeqBefore === 0;
+      if (mustBootstrapFromCheckpoint || preferCheckpointBootstrap) {
+        let loaded = false;
+        let cpErr = null;
+        try {
+          const cpResp = await fetchImpl(baseUrl + '/checkpoint', { method: 'GET', headers });
+          if (cpResp && (cpResp.status === 401 || cpResp.status === 403)) {
+            return await unauthorizedResult(cpResp.status, 0, 0, [], o);
+          }
+          if (!cpResp || !cpResp.ok) throw new Error('GET /checkpoint 失败 HTTP ' + (cpResp ? cpResp.status : 'unknown'));
+          const cpBody = await cpResp.json().catch(() => null);
+          const cpUpto = Number(cpBody && cpBody.upto_seq) || 0;
+          if (!cpBody || !cpBody.payload_enc || cpUpto <= lastSeqBefore) {
+            throw new Error('远端检查点缺失或序号无效');
+          }
+          const decSnap = await decryptOpsPayload(cpBody.payload_enc, dek);
+          if (!decSnap || decSnap.kind !== 'v2_checkpoint' || !decSnap.state || typeof decSnap.state !== 'object') {
+            throw new Error('远端检查点格式非法');
+          }
+          if (Number(decSnap.upto_seq || 0) !== cpUpto) {
+            throw new Error('远端检查点内外序号不一致');
+          }
+          checkpointSnapState = decSnap.state;
+          sinceSeq = cpUpto;
+          maxSeqPulled = cpUpto;
+          loaded = true;
+        } catch (err) {
+          cpErr = err;
+        }
+        if (!loaded && mustBootstrapFromCheckpoint) {
+          throw new Error('历史操作已压缩且加密快照恢复失败，已中止同步避免漏拉：' + (cpErr && cpErr.message ? cpErr.message : String(cpErr)));
+        }
+      }
       let guard = 0;
       while (true) {
         guard++;
@@ -355,10 +421,13 @@ export function createSyncEngine(config) {
       }
       const nextLastSeqCommitted = Math.max(lastSeqBefore, maxSeqPulled);
       let wroteViaCtxKv = false;
+      let txCommittedSnap = null;
+      let txHadPendingOutbox = false;
 
       const txRes = await storage.transact((draft, ctx) => {
         draft._applied_op_ids = Array.isArray(draft._applied_op_ids) ? draft._applied_op_ids : [];
         hlcState.last = maxHLC(hlcState.last, maxFieldHlc(draft));
+        if (checkpointSnapState) hlcState.last = maxHLC(hlcState.last, maxFieldHlc(checkpointSnapState));
 
         const localDiffOps = computeLocalDiffOps(draft, shadowBefore, hlcState, deviceId, nowMs, o);
         if (localDiffOps.length) ctx.enqueueOps(localDiffOps);
@@ -366,8 +435,10 @@ export function createSyncEngine(config) {
         const outboxInside = ctx.getOutbox();
         const outboxById = new Map();
         for (const op of outboxInside) if (op && op.op_id) outboxById.set(op.op_id, op);
+        txHadPendingOutbox = outboxById.size > 0;
 
-        const step1 = applyOperationsBatch(draft, remoteSorted, { conflicts });
+        const baseForRemote = checkpointSnapState ? mergeStates(draft, checkpointSnapState) : draft;
+        const step1 = applyOperationsBatch(baseForRemote, remoteSorted, { conflicts });
         let nextState = step1.state;
         const pendingLocal = Array.from(outboxById.values());
         if (pendingLocal.length) {
@@ -375,6 +446,10 @@ export function createSyncEngine(config) {
           nextState = step2.state;
         }
         replaceDraftContents(draft, nextState);
+        // 记录与 nextLastSeqCommitted 严格一致的事务态快照，避免上传后重读包含未提交新修改的脏状态
+        if (!txHadPendingOutbox) {
+          txCommittedSnap = JSON.parse(JSON.stringify(draft));
+        }
         // 账本状态、同步影子、游标与最大 HLC 在同一事务内原子提交，避免崩溃后影子落后导致把远端改动误判为本机新修改
         if (ctx && typeof ctx.setKV === 'function') {
           ctx.setKV(kShadow, cleanStateForExport(draft));
@@ -456,6 +531,10 @@ export function createSyncEngine(config) {
 
       const remainCount = (await storage.getOutbox()).length;
       const nextLocalLastSeq = Number((await storage.getKV(kLastSeq)) || nextLastSeqCommitted || maxSeqPulled);
+      // 仅使用与 nextLastSeqCommitted 严格一致的事务快照执行后台压缩（无未提交本地修改时）
+      if (remainCount === 0 && kvDeferredCount === 0 && txCommittedSnap && !txHadPendingOutbox) {
+        await tryUploadCheckpoint(nextLocalLastSeq, remoteCheckpointSeq, txCommittedSnap, dek, headersJson);
+      }
       const okSt = emit({
         ok: true, authorized: true, unauthorized: false, syncing: false,
         last_seq: nextLocalLastSeq, last_sync_at: new Date(nowMs).toISOString(),

@@ -6,6 +6,8 @@ import { createMemoryStorage } from '../../src/storage/index.js';
 import { createAppRuntime } from '../../src/runtime/runtime.js';
 import {
   pickerItemMetrics, safeDrawdownPct, fmtDrawdown, fmtMinBuy, intervalLabel, intervalCaliber, caliberSummary,
+  getIntervalValue, intervalMetricRows, getSortValue, fmtDrawdownMoney, riskLabelWithHint, riskCaution,
+  classifyFundCategory, matchHorizon,
 } from '../../src/data/metricPresentation.js';
 
 function makeHarness() {
@@ -327,7 +329,7 @@ test('metricPresentation: 现金类与基金/理财口径分离、回撤样本�
   assert.equal(mInc7.caliber, 'official_7d');
   assert.equal(mInc7.minBuyText, '1万元起购');
   const mInc1m = pickerItemMetrics(inc, '1m');
-  assert.equal(mInc1m.secondaryLabel, '近1月折算');
+  assert.equal(mInc1m.secondaryLabel, '近1月折算年化');
   assert.equal(mInc1m.secondaryValue, 2.15);
   assert.match(caliberSummary(inc), /现金管理类/);
 
@@ -337,8 +339,8 @@ test('metricPresentation: 现金类与基金/理财口径分离、回撤样本�
   assert.equal(mFund.primaryText, '1.2345');
   assert.equal(mFund.secondaryLabel, '近1月涨跌');
   assert.equal(mFund.caliber, 'change');
-  assert.equal(intervalLabel(fund, '7d'), '近7日折算');
-  assert.equal(intervalCaliber(fund, '7d'), 'annualized');
+  assert.equal(intervalLabel(fund, '7d'), '近7日涨跌');
+  assert.equal(intervalCaliber(fund, '7d'), 'change');
 
   const bankNav = { provider_key: 'icbc:x', asset_type: 'bank_wealth', unit_kind: 'nav', ret_1y_pct: 3.2 };
   assert.equal(intervalCaliber(bankNav, '1y'), 'annualized');
@@ -350,4 +352,180 @@ test('metricPresentation: 现金类与基金/理财口径分离、回撤样本�
   assert.equal(fmtDrawdown({ drawdown_60d_pct: -2.5 }, 30), '-2.50%');
   assert.equal(fmtMinBuy(0), '0元起购');
   assert.equal(fmtMinBuy(null), '');
+});
+
+test('metricPresentation 口径防误导：现金回退标自算/估算，公募净值型 4 格统一非年化涨跌，银行理财全称折算年化', () => {
+  // 现金类缺官方 7 日年化时回退 ret_7d_pct，但口径必须标 annualized 而非 official_7d
+  const incFallback = { provider_key: 'ccb:INC9', unit_kind: 'income', wanshou: 0.45, ret_7d_pct: 1.88 };
+  assert.equal(getIntervalValue(incFallback, '7d'), 1.88);
+  assert.equal(intervalCaliber(incFallback, '7d'), 'annualized');
+  assert.equal(pickerItemMetrics(incFallback, '7d').caliber, 'annualized');
+  assert.equal(intervalLabel(incFallback, '7d'), '近7日折算年化');
+  const rowsFallback = intervalMetricRows(incFallback);
+  assert.equal(rowsFallback.length, 1);
+  assert.equal(rowsFallback[0].hint, '自算/估算');
+
+  const incOfficial = { provider_key: 'ccb:INC1', unit_kind: 'income', wanshou: 0.5, yield7d_pct: 1.95, ret_7d_pct: 1.88 };
+  assert.equal(getIntervalValue(incOfficial, '7d'), 1.95);
+  assert.equal(intervalCaliber(incOfficial, '7d'), 'official_7d');
+  assert.equal(intervalLabel(incOfficial, '7d'), '7日年化');
+  assert.equal(intervalMetricRows(incOfficial)[0].hint, '官方披露');
+
+  // 普通净值型公募基金 7d/1m/3m/1y 一律为实际区间涨跌（非年化），绝不拿官方 7 日年化顶替 7 日涨跌
+  const fund = { provider_key: 'fund:110022', unit_kind: 'nav', ret_7d_pct: 0.12, ret_1m_pct: 0.8, ret_3m_pct: 2.1, ret_1y_pct: 9.6 };
+  const fundLabels = ['7d', '1m', '3m', '1y'].map((iv) => intervalLabel(fund, iv));
+  assert.deepEqual(fundLabels, ['近7日涨跌', '近1月涨跌', '近3月涨跌', '近1年涨跌']);
+  assert.deepEqual(['7d', '1m', '3m', '1y'].map((iv) => intervalCaliber(fund, iv)), ['change', 'change', 'change', 'change']);
+  const fundRows = intervalMetricRows(fund);
+  assert.equal(fundRows.length, 4);
+  assert.ok(fundRows.every((r) => r.caliber === 'change' && r.hint === '区间涨跌'));
+
+  const fundOnlyOfficial7 = { provider_key: 'fund:110099', unit_kind: 'nav', yield7d_pct: 4.5 };
+  assert.equal(getIntervalValue(fundOnlyOfficial7, '7d'), null, '净值型基金缺 ret_7d_pct 不得回退 yield7d_pct');
+  assert.equal(intervalCaliber(fundOnlyOfficial7, '7d'), 'change');
+
+  // 银行理财统一全称「近X折算年化」
+  const bank = { provider_key: 'ccb:W1', asset_type: 'bank_wealth', unit_kind: 'nav', ret_7d_pct: 2.2, ret_1m_pct: 2.1, ret_3m_pct: 2.0, ret_1y_pct: 2.3 };
+  assert.deepEqual(['7d', '1m', '3m', '1y'].map((iv) => intervalLabel(bank, iv)), ['近7日折算年化', '近1月折算年化', '近3月折算年化', '近1年折算年化']);
+  assert.ok(['7d', '1m', '3m', '1y'].every((iv) => intervalCaliber(bank, iv) === 'annualized'));
+  assert.match(caliberSummary(bank), /折算年化/);
+  assert.match(caliberSummary(fund), /非年化/);
+
+  // 核心导出签名与排序兼容
+  assert.equal(getSortValue(bank, 'ret1y'), 2.3);
+  assert.equal(getSortValue(fund, 'yield7d'), 0.12);
+  assert.equal(getSortValue(incOfficial, 'yield7d'), 1.95);
+});
+
+test('classifyFundCategory：仅按名称与 unit_kind 分类货币/债券/指数/混合股票/其他', () => {
+  assert.equal(classifyFundCategory({ name: '天弘余额宝货币', unit_kind: 'income' }), 'money');
+  assert.equal(classifyFundCategory({ name: '某某现金货币A', unit_kind: 'nav' }), 'money');
+  assert.equal(classifyFundCategory({ name: '易方达纯债债券A', unit_kind: 'nav' }), 'bond');
+  assert.equal(classifyFundCategory({ name: '嘉实超短债债券C', unit_kind: 'nav' }), 'bond');
+  assert.equal(classifyFundCategory({ name: '中证同业存单AAA指数7天持有', unit_kind: 'nav' }), 'bond');
+  assert.equal(classifyFundCategory({ name: '沪深300ETF联接A', unit_kind: 'nav' }), 'index');
+  assert.equal(classifyFundCategory({ name: '华夏创业板ETF', unit_kind: 'nav' }), 'index');
+  assert.equal(classifyFundCategory({ name: '国泰纳斯达克100指数QDII', unit_kind: 'nav' }), 'index');
+  assert.equal(classifyFundCategory({ name: '博时标普500ETF联接', unit_kind: 'nav' }), 'index');
+  assert.equal(classifyFundCategory({ name: '中证红利指数基金', unit_kind: 'nav' }), 'index');
+  assert.equal(classifyFundCategory({ name: '华夏成长混合A', unit_kind: 'nav' }), 'equity');
+  assert.equal(classifyFundCategory({ name: '某某价值精选股票', unit_kind: 'nav' }), 'equity');
+  assert.equal(classifyFundCategory({ name: '某某主题灵活配置', unit_kind: 'nav' }), 'equity');
+  assert.equal(classifyFundCategory({ name: '某某稳健一号FOF', unit_kind: 'nav' }), 'other');
+  assert.equal(classifyFundCategory(null), 'other');
+});
+
+test('matchHorizon：不限/随时要用/1~3个月/半年以上匹配与缺失期限保守处理', () => {
+  const unknown = { name: '某某稳健理财产品', unit_kind: 'nav', term_text: '' };
+  assert.equal(matchHorizon(unknown, ''), true);
+  assert.equal(matchHorizon(unknown, 'liquid'), false);
+  assert.equal(matchHorizon(unknown, 'short'), false);
+  assert.equal(matchHorizon(unknown, 'long'), false);
+
+  // liquid
+  assert.equal(matchHorizon({ name: '天弘余额宝货币', unit_kind: 'income' }, 'liquid'), true);
+  assert.equal(matchHorizon({ name: '工银天天盈现金管理', unit_kind: 'nav' }, 'liquid'), true);
+  assert.equal(matchHorizon({ name: '活期宝货币', unit_kind: 'income' }, 'liquid'), true);
+  assert.equal(matchHorizon({ name: 'T+0 快赎现金', unit_kind: 'nav' }, 'liquid'), true);
+  assert.equal(matchHorizon({ name: '日开型纯债', unit_kind: 'nav', term_text: '日开' }, 'liquid'), true);
+  assert.equal(matchHorizon({ name: '某定开债基', unit_kind: 'nav', term_text: '90天' }, 'liquid'), false);
+
+  // short：期限含天 ≤95（严格对齐 1~3 个月）或 1~3 个月持有 / 短债
+  assert.equal(matchHorizon({ term_text: '7天持有', name: '某短债7天持有' }, 'short'), true);
+  assert.equal(matchHorizon({ term_text: '90天' }, 'short'), true);
+  assert.equal(matchHorizon({ term_text: '96天' }, 'short'), false);
+  assert.equal(matchHorizon({ term_text: '3个月持有' }, 'short'), true);
+  assert.equal(matchHorizon({ term_text: '4个月持有' }, 'short'), false);
+  assert.equal(matchHorizon({ name: '某某短债基金A', term_text: '' }, 'short'), true);
+  assert.equal(matchHorizon({ name: '某某短债180天持有', term_text: '180天' }, 'short'), false);
+  // 明确标注 30 天锁定期限的现金类不得归入随时要用
+  assert.equal(matchHorizon({ name: '某某货币增强B', unit_kind: 'income', term_text: '30天' }, 'liquid'), false);
+
+  // long：期限 ≥180 天 / ≥6 个月 / 1年+，或普通中长债/指数/混合基金
+  assert.equal(matchHorizon({ term_text: '180天' }, 'long'), true);
+  assert.equal(matchHorizon({ term_text: '179天' }, 'long'), false);
+  assert.equal(matchHorizon({ term_text: '6个月' }, 'long'), true);
+  assert.equal(matchHorizon({ term_text: '3个月' }, 'long'), false);
+  assert.equal(matchHorizon({ term_text: '1年持有' }, 'long'), true);
+  assert.equal(matchHorizon({ name: '某某中长期纯债债券', term_text: '' }, 'long'), true);
+  assert.equal(matchHorizon({ name: '沪深300ETF联接A', term_text: '' }, 'long'), true);
+  assert.equal(matchHorizon({ name: '某某蓝筹混合', term_text: '' }, 'long'), true);
+  assert.equal(matchHorizon({ name: '某某短债', unit_kind: 'nav' }, 'long'), false);
+  assert.equal(matchHorizon({ name: '天弘余额宝货币', unit_kind: 'income' }, 'long'), false);
+});
+
+test('fmtDrawdownMoney 与 riskLabelWithHint / riskCaution 白话换算', () => {
+  assert.equal(fmtDrawdownMoney(-1.2), '10万元从高点回撤约 ¥1,200');
+  assert.equal(fmtDrawdownMoney(-2.5, 50000), '5万元从高点回撤约 ¥1,250');
+  assert.equal(fmtDrawdownMoney(0), '10万元从高点回撤约 ¥0');
+  assert.equal(fmtDrawdownMoney(null), '');
+  assert.equal(fmtDrawdownMoney(''), '');
+  assert.equal(fmtDrawdownMoney(undefined), '');
+  assert.equal(fmtDrawdownMoney(NaN), '');
+
+  assert.equal(riskLabelWithHint('R1'), 'R1 低风险');
+  assert.equal(riskLabelWithHint('R2'), 'R2 中低风险');
+  assert.equal(riskLabelWithHint('R3'), 'R3 中风险');
+  assert.equal(riskLabelWithHint('R4'), 'R4 中高风险');
+  assert.equal(riskLabelWithHint('R5'), 'R5 高风险');
+  assert.equal(riskCaution('R1'), '低风险，波动极小');
+  assert.equal(riskCaution('R2'), '仍可能小幅波动或亏本金');
+  assert.equal(riskCaution('R3'), '存在一定本金亏损可能');
+  assert.equal(riskCaution('R5'), '存在一定本金亏损可能');
+});
+
+test('runtime picker 新筛选透传：horizon / steadyOnly(risk_levels) / fundCategory 与风险下拉兼容', async (t) => {
+  const csCalls = [];
+  const distCalls = [];
+  const market = {
+    async init() {},
+    getStatus() { return { generated_at: 'test', sources_health: [] }; },
+    async buildInstrumentsForLedger() { return []; },
+    async getInstrumentBundle() { return null; },
+    async getCrossSection(args) {
+      csCalls.push(args);
+      return { items: [], total: 0, available_risks: ['R1', 'R2', 'R3'] };
+    },
+    async getDistributionStats(args) {
+      distCalls.push(args);
+      return { enough: false, count: 0 };
+    },
+    async refresh() { return { updated: false }; },
+  };
+  const storage = createMemoryStorage();
+  const r = createAppRuntime({ core, storage, storageLib: { createMemoryStorage }, marketStore: market, skipLegacyMigration: true });
+  await r.init();
+  t.after(() => cleanupRuntime(r));
+
+  await r.setPickerFilter({ tab: 'fund', fundCategory: 'bond', horizon: 'short' });
+  assert.equal(csCalls.at(-1).fund_category, 'bond');
+  assert.equal(csCalls.at(-1).horizon, 'short');
+
+  await r.setPickerFilter({ steadyOnly: true });
+  assert.equal(r.state.picker.steadyOnly, true);
+  assert.equal(r.state.picker.risk, '', '开启 R1/R2 稳健开关时清掉冲突的单风险下拉');
+  assert.deepEqual(csCalls.at(-1).risk_levels, ['R1', 'R2']);
+  assert.equal(csCalls.at(-1).risk_level, '');
+
+  await r.setPickerFilter({ risk: 'R3' });
+  assert.equal(r.state.picker.steadyOnly, false, '手动选具体风险等级时关闭稳健开关');
+  assert.equal(csCalls.at(-1).risk_level, 'R3');
+  assert.equal(csCalls.at(-1).risk_levels, undefined);
+
+  await r.setPickerFilter({ horizon: 'long' });
+  await r.setPickerFilter({ tab: 'ccb' });
+  assert.equal(r.state.picker.fundCategory, '', '切离公募 Tab 清空二级分类筛选');
+  assert.equal(csCalls.at(-1).fund_category, undefined);
+  assert.equal(csCalls.at(-1).horizon, 'long');
+  assert.equal(distCalls.at(-1).horizon, 'long');
+
+  // 自选 tab 本地同样支持 R1/R2 与期限过滤
+  r.state.watchlistItems = [
+    { provider_key: 'fund:1', name: '稳健债A', code_label: '1', risk_level: 'R2', unit_kind: 'nav', term_text: '60天' },
+    { provider_key: 'fund:2', name: '进取股基B', code_label: '2', risk_level: 'R4', unit_kind: 'nav', term_text: '60天' },
+    { provider_key: 'fund:3', name: '长锁定期债C', code_label: '3', risk_level: 'R1', unit_kind: 'nav', term_text: '365天' },
+  ];
+  await r.setPickerFilter({ tab: 'watch', steadyOnly: true, horizon: 'short' });
+  assert.equal(r.state.picker.total, 1);
+  assert.equal(r.state.picker.items[0].provider_key, 'fund:1');
 });

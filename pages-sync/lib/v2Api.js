@@ -274,8 +274,15 @@ async function handleHead(env, vaultId) {
     try { await flushKvOpsToD1(env, vaultId); } catch (_e) {}
   }
   const row = await opsDb(env).prepare(
-    'SELECT COALESCE(MAX(seq), 0) AS latest_seq, MAX(created_at) AS updated_at FROM syn_ops WHERE vault_id = ?'
+    'SELECT COALESCE(MAX(seq), 0) AS latest_seq, COALESCE(MIN(seq), 0) AS min_op_seq, MAX(created_at) AS updated_at FROM syn_ops WHERE vault_id = ?'
   ).bind(vaultId).first();
+  let checkpointSeq = 0;
+  try {
+    const cpRow = await opsDb(env).prepare(
+      'SELECT COALESCE(upto_seq, 0) AS upto_seq FROM syn_checkpoints WHERE vault_id = ? LIMIT 1'
+    ).bind(vaultId).first();
+    checkpointSeq = Number((cpRow && cpRow.upto_seq) || 0);
+  } catch (_e) {}
   let maxKv = 0;
   if (await hasKvEmergencyOps(env, vaultId)) {
     const kv = env.SHARDS_KV;
@@ -290,8 +297,16 @@ async function handleHead(env, vaultId) {
   }
   return jsonResponse({
     latest_seq: Math.max(Number((row && row.latest_seq) || 0), maxKv),
+    min_op_seq: Number((row && row.min_op_seq) || 0),
+    checkpoint_seq: checkpointSeq,
     updated_at: (row && row.updated_at) || null,
   }, 200);
+}
+
+async function ensurePrunedOpIdsTable(env) {
+  await opsDb(env).prepare(
+    'CREATE TABLE IF NOT EXISTS syn_pruned_op_ids (vault_id TEXT NOT NULL, op_id TEXT NOT NULL, PRIMARY KEY (vault_id, op_id))'
+  ).run();
 }
 
 async function handleGetOps(url, env, vaultId) {
@@ -316,13 +331,32 @@ async function handleGetOps(url, env, vaultId) {
     limit = Math.min(Number(rawLimit), 500);
   }
 
+  const headRow = await opsDb(env).prepare(
+    'SELECT COALESCE(MAX(seq), 0) AS latest_seq, COALESCE(MIN(seq), 0) AS min_op_seq FROM syn_ops WHERE vault_id = ?'
+  ).bind(vaultId).first();
+  const minOpSeq = Number((headRow && headRow.min_op_seq) || 0);
+  const latestSeq = Number((headRow && headRow.latest_seq) || 0);
+  if (minOpSeq > 1 && sinceSeq < minOpSeq - 1) {
+    let checkpointSeq = 0;
+    try {
+      const cpRow = await opsDb(env).prepare(
+        'SELECT COALESCE(upto_seq, 0) AS upto_seq FROM syn_checkpoints WHERE vault_id = ? LIMIT 1'
+      ).bind(vaultId).first();
+      checkpointSeq = Number((cpRow && cpRow.upto_seq) || 0);
+    } catch (_e) {}
+    return jsonResponse({
+      error: 'checkpoint_required',
+      message: '请求区间已被快照压缩，请先拉取最新加密检查点后再增量同步',
+      min_op_seq: minOpSeq,
+      checkpoint_seq: checkpointSeq,
+      latest_seq: latestSeq,
+    }, 409);
+  }
+
   const listRes = await opsDb(env).prepare(
     'SELECT seq, op_id, device_id, entity_type, entity_id, kind, hlc, payload_enc FROM syn_ops ' +
     'WHERE vault_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
   ).bind(vaultId, sinceSeq, limit + 1).all();
-  const headRow = await opsDb(env).prepare(
-    'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?'
-  ).bind(vaultId).first();
 
   const d1Rows = Array.isArray(listRes.results) ? listRes.results : [];
   const kvRows = [];
@@ -458,18 +492,20 @@ async function handlePostOps(request, env, vaultId, deviceId) {
 
   // D1 恢复写入时先把 KV 应急队列回写并清理
   try { await flushKvOpsToD1(env, vaultId); } catch (_e) {}
+  try { await ensurePrunedOpIdsTable(env); } catch (_e) {}
 
   // 每条 INSERT 在 D1 batch 事务内顺序执行：按当时 MAX(seq)+1 分配 vault 内序号；
-  // op_id 重复时 ON CONFLICT DO NOTHING 不插入也不改变 MAX(seq)，因此无空洞、无 UNIQUE 冲突。
+  // op_id 已在 syn_ops 或已被压缩归档的 syn_pruned_op_ids 中时均跳过，严格保证跨压缩周期重试幂等。
   const buildStatements = () => {
     const nowIso = new Date().toISOString();
     const stmts = ops.map((op) => opsDb(env)
       .prepare(
         'INSERT INTO syn_ops (vault_id, seq, op_id, device_id, entity_type, entity_id, kind, hlc, payload_enc, created_at) ' +
         'SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ? FROM syn_ops WHERE vault_id = ? ' +
+        'AND NOT EXISTS (SELECT 1 FROM syn_pruned_op_ids WHERE vault_id = ? AND op_id = ?) ' +
         'ON CONFLICT(vault_id, op_id) DO NOTHING'
       )
-      .bind(vaultId, op.op_id, deviceId, op.entity_type, op.entity_id, op.kind, op.hlc, op.payload_enc, nowIso, vaultId));
+      .bind(vaultId, op.op_id, deviceId, op.entity_type, op.entity_id, op.kind, op.hlc, op.payload_enc, nowIso, vaultId, vaultId, op.op_id));
     stmts.push(opsDb(env).prepare('SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?').bind(vaultId));
     return stmts;
   };
@@ -550,11 +586,54 @@ async function handlePutCheckpoint(request, env, vaultId) {
     return jsonResponse({ error: 'invalid_payload_enc', message: 'payload_enc 必须是合法的 base64url 字符串' }, 400);
   }
 
+  const headRow = await opsDb(env).prepare(
+    'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM syn_ops WHERE vault_id = ?'
+  ).bind(vaultId).first();
+  const latestSeq = Number((headRow && headRow.latest_seq) || 0);
+  if (body.compact && body.upto_seq > latestSeq) {
+    return jsonResponse({ error: 'invalid_upto_seq', message: '压缩检查点 upto_seq 不能超过当前 latest_seq' }, 400);
+  }
+  const prevCp = await opsDb(env).prepare(
+    'SELECT upto_seq, payload_enc FROM syn_checkpoints WHERE vault_id = ? LIMIT 1'
+  ).bind(vaultId).first();
+  const prevUpto = Number((prevCp && prevCp.upto_seq) || 0);
+  if (body.compact && prevCp && body.upto_seq < prevUpto) {
+    return jsonResponse({ error: 'stale_checkpoint', message: '已有更新的检查点，忽略过期压缩请求', upto_seq: prevUpto }, 409);
+  }
+
   const nowIso = new Date().toISOString();
-  await opsDb(env).prepare(
+  const upRes = await opsDb(env).prepare(
     'INSERT INTO syn_checkpoints (vault_id, upto_seq, payload_enc, updated_at) VALUES (?, ?, ?, ?) ' +
-    'ON CONFLICT(vault_id) DO UPDATE SET upto_seq = excluded.upto_seq, payload_enc = excluded.payload_enc, updated_at = excluded.updated_at'
+    'ON CONFLICT(vault_id) DO UPDATE SET upto_seq = excluded.upto_seq, payload_enc = excluded.payload_enc, updated_at = excluded.updated_at ' +
+    'WHERE excluded.upto_seq > syn_checkpoints.upto_seq OR (excluded.upto_seq = syn_checkpoints.upto_seq AND excluded.payload_enc = syn_checkpoints.payload_enc)'
   ).bind(vaultId, body.upto_seq, body.payload_enc, nowIso).run();
+  const claimed = Number((upRes && upRes.meta && upRes.meta.changes) || 0) > 0;
+  if (!claimed && body.compact) {
+    return jsonResponse({ error: 'stale_checkpoint', message: '检查点并发写入已被更新版本认领', upto_seq: prevUpto }, 409);
+  }
+
+  let compactedDeleted = 0;
+  if (body.compact === true && body.upto_seq > 0 && claimed) {
+    const keepTail = Math.max(50, Math.min(1000, Number(body.keep_tail || 200) || 200));
+    const cutoff = Math.max(0, body.upto_seq - keepTail);
+    if (cutoff > 0) {
+      await ensurePrunedOpIdsTable(env);
+      // 先在同批事务中归档将被裁剪操作的 op_id，再安全删除旧操作（严守 seq < MAX(seq)）
+      const compRes = await opsDb(env).batch([
+        opsDb(env).prepare(
+          'INSERT OR IGNORE INTO syn_pruned_op_ids (vault_id, op_id) ' +
+          'SELECT vault_id, op_id FROM syn_ops WHERE vault_id = ? AND seq <= ? AND seq < (SELECT COALESCE(MAX(seq), 0) FROM syn_ops WHERE vault_id = ?)'
+        ).bind(vaultId, cutoff, vaultId),
+        opsDb(env).prepare(
+          'DELETE FROM syn_ops WHERE vault_id = ? AND seq <= ? AND seq < (SELECT COALESCE(MAX(seq), 0) FROM syn_ops WHERE vault_id = ?)'
+        ).bind(vaultId, cutoff, vaultId),
+      ]);
+      compactedDeleted = Number((compRes[1] && compRes[1].meta && compRes[1].meta.changes) || 0);
+    }
+  }
+  if (body.compact === true) {
+    return jsonResponse({ ok: true, upto_seq: body.upto_seq, compacted_deleted: compactedDeleted }, 200);
+  }
   return jsonResponse({ ok: true, upto_seq: body.upto_seq }, 200);
 }
 

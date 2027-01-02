@@ -501,7 +501,7 @@ function computeFundIntervalReturns(points, asOfDate) {
   const valid = (points || [])
     .filter((p) => p && p.date && (!asOfDate || p.date <= asOfDate) && Number(p.unit_nav) > 0)
     .sort((a, b) => cmpStr(a.date, b.date));
-  const out = { ret7d: null, ret1m: null, ret3m: null, ret1y: null };
+  const out = { ret7d: null, ret1m: null, ret3m: null, ret1y: null, drawdown60d: null };
   if (valid.length < 2) return out;
   const toDays = (s) => Math.floor(Date.parse(s + 'T00:00:00Z') / 86400000);
   const end = valid[valid.length - 1];
@@ -525,6 +525,25 @@ function computeFundIntervalReturns(points, asOfDate) {
   out.ret1m = pick(20, 48, 30);
   out.ret3m = pick(65, 125, 90);
   out.ret1y = pick(240, 410, 365);
+  const last60 = valid.slice(-60);
+  // 优先使用官方复权 change_pct 链式累乘计算回撤（兼容除息日单位净值跳降），缺失时回退净值比
+  let equity = 1;
+  let peak = 1;
+  let minDd = 0;
+  for (let i = 1; i < last60.length; i++) {
+    const chg = Number(last60[i].change_pct);
+    if (last60[i].change_pct !== null && last60[i].change_pct !== undefined && Number.isFinite(chg) && chg > -99 && chg < 200) {
+      equity *= (1 + chg / 100);
+    } else {
+      const prevNav = Number(last60[i - 1].unit_nav);
+      const curNav = Number(last60[i].unit_nav);
+      if (prevNav > 0 && curNav > 0) equity *= (curNav / prevNav);
+    }
+    if (equity > peak) peak = equity;
+    const dd = (equity / peak - 1) * 100;
+    if (dd < minDd) minDd = dd;
+  }
+  out.drawdown60d = Math.round(Math.min(0, minDd) * 100) / 100;
   return out;
 }
 
@@ -542,6 +561,7 @@ export function buildRowFromCurve(existingRow, pk, packedCurve, nowMs, extra = {
   const code = extra.code || (existingRow && existingRow[1]) || pk.slice(pk.indexOf(':') + 1);
   const ex = mergeExArray(existingRow ? existingRow[12] : null, {
     ret1m: metrics.ret1m, ret3m: metrics.ret3m, ret1y: metrics.ret1y, ret7d: metrics.ret7d,
+    drawdown60d: points.length >= 2 ? metrics.drawdown60d : null,
   });
   const st = extra.st || (last.date ? classifyRecencySt(last.date, nowMs) : ((existingRow && existingRow[10]) || 'unknown'));
   const rec = {
@@ -1865,6 +1885,7 @@ export async function runMerge(args) {
   for (const [k, v] of Object.entries(state.sourcesHealth || {})) {
     if (v && typeof v === 'object') healthMap[v.provider || k] = { ...v, provider: v.provider || k };
   }
+  const runHealthMap = {};
   const moneyRank = {};
   const subscribeProcessed = [];
   const softBudgetLanes = [];
@@ -1943,17 +1964,22 @@ export async function runMerge(args) {
     for (const [prov, h] of Object.entries(p.sources_health || {})) {
       if (!h || typeof h !== 'object') continue;
       const key = h.provider || prov;
-      const prevH = healthMap[key];
+      const prevH = runHealthMap[key];
       const nextStatus = h.status || 'unknown';
       const prevStatus = (prevH && prevH.status) || 'unknown';
       const keepStatus = (HEALTH_RANK[prevStatus] || 0) > (HEALTH_RANK[nextStatus] || 0) ? prevStatus : nextStatus;
-      healthMap[key] = { ...(prevH || {}), ...h, provider: key, status: keepStatus };
+      runHealthMap[key] = { ...(prevH || {}), ...h, provider: key, status: keepStatus };
     }
     for (const [code, info] of Object.entries(p.fund_money_rank || {})) {
       moneyRank[code] = { ...(moneyRank[code] || {}), ...info };
     }
     for (const e of p.subscribe_processed || []) subscribeProcessed.push(e);
     if (p.soft_budget_hit) softBudgetLanes.push(p.lane);
+  }
+
+  // 本轮实际执行的源以本轮聚合结果覆盖旧状态（恢复后立即清除旧 stale/error）；未执行源沿用历史状态
+  for (const [k, v] of Object.entries(runHealthMap)) {
+    healthMap[k] = v;
   }
 
   // 跨 lane 聚合基金健康状态，避免单个 lane 偶发超时覆盖其余健康 lane 的报价汇总

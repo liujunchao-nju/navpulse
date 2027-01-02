@@ -71,6 +71,8 @@ export function mergeItemArray(existing, patch) {
     const b = Array.isArray(patch[12]) ? patch[12] : [];
     const mergedEx = [];
     for (let i = 0; i < 7; i++) mergedEx.push(b[i] !== null && b[i] !== undefined && b[i] !== '' ? b[i] : (a[i] === undefined ? null : a[i]));
+    const dd = b[7] !== null && b[7] !== undefined && b[7] !== '' ? b[7] : (a[7] === undefined ? null : a[7]);
+    if (dd !== null) mergedEx.push(dd);
     out[12] = mergedEx.some((v) => v !== null) ? mergedEx : null;
   }
   if (patch[10] === 'unknown' && existing[10] && existing[10] !== 'unknown') out[10] = existing[10];

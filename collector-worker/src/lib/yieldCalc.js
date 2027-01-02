@@ -159,9 +159,9 @@ function isFilled(v) {
  * `patch` may be a 7-slot array or an object { regCode, termText|term, minBuy, ret1m, ret3m, ret1y, ret7d }.
  */
 export function mergeExArray(existingEx, patch) {
-  const out = new Array(7).fill(null);
+  const out = new Array(8).fill(null);
   if (Array.isArray(existingEx)) {
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 8; i++) {
       if (isFilled(existingEx[i])) out[i] = existingEx[i];
     }
   }
@@ -169,9 +169,9 @@ export function mergeExArray(existingEx, patch) {
     if (isFilled(v)) out[i] = v;
   };
   if (Array.isArray(patch)) {
-    for (let i = 0; i < 7; i++) put(i, patch[i]);
+    for (let i = 0; i < 8; i++) put(i, patch[i]);
   } else if (patch && typeof patch === 'object') {
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 8; i++) {
       const k = String(i);
       if (k in patch) put(i, patch[k]);
     }
@@ -183,6 +183,8 @@ export function mergeExArray(existingEx, patch) {
     if ('ret3m' in patch) put(4, patch.ret3m);
     if ('ret1y' in patch) put(5, patch.ret1y);
     if ('ret7d' in patch) put(6, patch.ret7d);
+    if ('drawdown60d' in patch) put(7, patch.drawdown60d);
   }
-  return out.some((v) => v !== null) ? out : null;
+  const trimmed = out[7] === null ? out.slice(0, 7) : out;
+  return trimmed.some((v) => v !== null) ? trimmed : null;
 }

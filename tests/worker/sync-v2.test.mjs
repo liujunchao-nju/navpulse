@@ -91,7 +91,7 @@ test('创建 vault 随机性、token 哈希落库、鉴权 401、CORS 与旧 KV 
   // 有效 token 访问 head
   const okHead = await call(env, `/v2/vaults/${v1.vault_id}/head`, { token: v1.device_token });
   assert.equal(okHead.status, 200);
-  assert.deepEqual(await okHead.json(), { latest_seq: 0, updated_at: null });
+  assert.deepEqual(await okHead.json(), { latest_seq: 0, min_op_seq: 0, checkpoint_seq: 0, updated_at: null });
 
   // X-Device-Token 头兼容
   const xtHead = await call(env, `/v2/vaults/${v1.vault_id}/head`, { headers: { 'X-Device-Token': v1.device_token } });
@@ -502,4 +502,47 @@ test('D1 当日写配额触顶时 /ops 走 KV 应急队列，解冻后自动回�
   const get2 = await (await call(env, `${base}/ops`, { token: v.device_token })).json();
   assert.equal(get2.ops.length, 2, 'D1 中包含回写与新增操作');
   assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM syn_ops').get().c, 2);
+});
+
+test('PUT /checkpoint compact=true 裁剪旧操作并保留 MAX(seq) 连续递增与单调 CAS 保护', async () => {
+  const db = createTestD1();
+  const env = { SYNC_DB: db, OPS_DB: db };
+  const v = await createVault(env);
+  const base = `/v2/vaults/${v.vault_id}`;
+  // 写入 80 条历史操作
+  const ops = Array.from({ length: 80 }, (_, i) => makeOp(i + 1));
+  const post = await call(env, `${base}/ops`, { method: 'POST', token: v.device_token, body: { ops } });
+  assert.equal(post.status, 200);
+  assert.equal((await post.json()).latest_seq, 80);
+
+  // 压缩至 80，保留最近 50 条热尾（删除 1..30）
+  const cp = await call(env, `${base}/checkpoint`, {
+    method: 'PUT',
+    token: v.device_token,
+    body: { upto_seq: 80, payload_enc: 'c25hcA', compact: true, keep_tail: 50 },
+  });
+  assert.equal(cp.status, 200);
+  const cpj = await cp.json();
+  assert.equal(cpj.ok, true);
+  assert.equal(cpj.upto_seq, 80);
+  assert.equal(cpj.compacted_deleted, 30);
+
+  // head 返回最新 seq=80、min_op_seq=31、checkpoint_seq=80
+  const head = await (await call(env, `${base}/head`, { token: v.device_token })).json();
+  assert.equal(head.latest_seq, 80);
+  assert.equal(head.min_op_seq, 31);
+  assert.equal(head.checkpoint_seq, 80);
+
+  // 旧设备企图用更小 upto_seq=40 覆盖检查点必须被 409 拒绝
+  const stale = await call(env, `${base}/checkpoint`, {
+    method: 'PUT',
+    token: v.device_token,
+    body: { upto_seq: 40, payload_enc: 'b2xk', compact: true },
+  });
+  assert.equal(stale.status, 409);
+
+  // 压缩后继续追加新操作，seq 必须从 81 连续递增
+  const post2 = await call(env, `${base}/ops`, { method: 'POST', token: v.device_token, body: { ops: [makeOp(81)] } });
+  assert.equal(post2.status, 200);
+  assert.equal((await post2.json()).latest_seq, 81);
 });

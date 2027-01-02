@@ -473,14 +473,117 @@ test('5. engine.js 收到 kv_deferred: true 不提前 ack 本地 outbox、本轮
   }
 });
 
-test('DetailDrawer.vue 使用 SegmentedControl 窗口切换且移除 180 点硬编码', () => {
+test('DetailDrawer.vue 使用 SegmentedControl 窗口切换、默认近1年收益率视角与买家行动区', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src/components/DetailDrawer.vue'), 'utf8');
   assert.ok(src.includes('SegmentedControl'));
   assert.ok(src.includes("'30d'") && src.includes("'7d'") && src.includes("'1y'"));
   assert.ok(src.includes("label: '7天'") && src.includes("label: '30天'") && src.includes("label: '近1年'"));
-  assert.ok(src.includes("const curveWindow = ref('30d')"));
+  assert.ok(src.includes("const curveWindow = ref('1y')"));
   assert.ok(src.includes('366'));
   assert.ok(src.includes('hasEnoughCurve'));
   assert.ok(!src.includes('slice(-180)'));
   assert.ok(!src.includes('近 180 个披露点'));
+
+  // 新口径与买家引导契约
+  assert.ok(src.includes("curveViewMode = ref('pct')") && src.includes('累计涨跌 %'));
+  assert.ok(src.includes('fmtDrawdownMoney') && src.includes('历史数据不足，不代表没跌过'));
+  assert.ok(src.includes('公开历史披露点较少，暂不足以评估长期波动，建议先加自选观察或查看其他披露更全的产品'));
+  assert.ok(!src.includes('手工补录'), '不再诱导普通买家手工补录净值');
+  assert.ok(src.includes('订阅历史曲线'));
+  assert.ok(src.includes('产品档案与口径说明') && src.includes('自算依据'));
+  assert.ok(src.includes('复制代码') && src.includes('已复制代码，可直接去银行 App / 支付宝搜索'));
+  assert.ok(src.includes('我已持有，记一笔') && src.includes('isHeld'));
+  assert.ok(src.includes('能否申购与赎回到账规则以银行 App / 基金平台实时页为准，复制上方代码即可直查。'));
+});
+
+test('TodayView / PickerView 文案防误导与手机瘦身契约', () => {
+  const today = fs.readFileSync(path.join(ROOT, 'src/views/TodayView.vue'), 'utf8');
+  assert.ok(!today.includes('下方搜索框'), '首页不再提不存在的下方搜索框');
+  assert.ok(today.includes('还没买？先去挑一挑'));
+  assert.ok(today.includes('挑稳健理财') && today.includes('挑公募基金') && today.includes('看我的自选'));
+  assert.ok(today.includes("app.go('picker')"));
+  assert.ok(!today.includes('当前主要持仓参考') && !today.includes('selectedDayHoldings'));
+  assert.ok(today.includes('当日合计收益'));
+  assert.ok(today.includes('数据导入与备份') && today.includes('<details'));
+
+  const picker = fs.readFileSync(path.join(ROOT, 'src/views/PickerView.vue'), 'utf8');
+  assert.ok(picker.includes('这笔钱多久会用') && picker.includes('只看 R1/R2 稳健'));
+  assert.ok(picker.includes('混合股票') && picker.includes('基金二级分类'));
+  assert.ok(picker.includes('只看近 30 天有披露的'));
+  assert.ok(!picker.includes('只看当前开放中') && !picker.includes('只看在售 / 近期披露'));
+  assert.ok(picker.includes('只看现金管理类（类余额宝）') && !picker.includes('只看万份收益型</span>'));
+  assert.ok(picker.includes('近 1 年折算年化 / 涨跌 从高到低'));
+  assert.ok(!picker.includes('value="unit_nav"'), '排序下拉移除无意义的单位净值排序');
+  assert.ok(picker.includes('近 60 日最大回撤') && picker.includes('safeDrawdownPct'));
+  assert.ok(picker.includes('同类一半产品在') && picker.includes('dist-details'));
+  assert.ok(picker.includes('我的自选（') && picker.includes('pager-top'));
+  assert.ok(picker.includes('@click.stop') && picker.includes('app.openDetail(pkOf(it))'));
+});
+
+test('getCrossSection / getDistributionStats 支持 fund_category、horizon、risk_levels 筛选且分布样本一致', async () => {
+  await cacheDeletePrefix('shard:');
+  await cacheDel('meta:manifest_version');
+
+  const mkRow = (pk, code, name, uk, risk, term = '', wanshou = null, y7 = null) => [
+    pk, code, name, '测试机构', uk, '2026-12-31', uk === 'nav' ? 1.05 : null, wanshou, y7, risk, 'open', pk.split(':')[0],
+    ['REG-' + code, term, 1, null, null, null, null],
+  ];
+  const rows = [
+    mkRow('fund:110001', '110001', '沪深300ETF联接A', 'nav', 'R3', ''),
+    mkRow('fund:110002', '110002', '纯债30天持有债券A', 'nav', 'R2', '30天'),
+    mkRow('fund:110003', '110003', '天弘余额宝货币', 'income', 'R1', '', 0.5, 1.5),
+    mkRow('fund:110004', '110004', '中证500指数增强', 'nav', 'R3', '180天'),
+    mkRow('fund:110005', '110005', '华夏短债债券C', 'nav', 'R2', ''),
+    mkRow('fund:110006', '110006', '成长精选混合A', 'nav', 'R4', ''),
+    mkRow('fund:110007', '110007', '现金管理天天盈', 'nav', 'R1', '日开'),
+    mkRow('fund:110008', '110008', '某某货币增强B', 'income', 'R3', '30天', 0.9, 3.5),
+  ];
+  const manifest = {
+    schema: 2, version: 'ux-filter-v1', generated_at: '2027-01-02 09:00:00',
+    cross_section: { funds: { count: rows.length, hash: 'hash-ux-filter-1', parts: ['cs/funds.0.json'] } },
+    curve_buckets: { hashes: {} }, sources_health: [],
+  };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const clean = cleanUrlPath(String(input));
+    if (clean.includes('snapshot.json')) return respJson({}, 404);
+    if (clean === 'https://ux-filter.example/manifest.json') return respJson(manifest);
+    if (clean.endsWith('/cs/funds.0.json')) return respJson(rows);
+    return respJson({}, 404);
+  };
+
+  try {
+    const store = createMarketStore({ shardsBase: 'https://ux-filter.example/', fallbackShardsBase: 'https://ux-filter-fb.example/' });
+    await store.init();
+    const codes = async (f) => (await store.getCrossSection(Object.assign({ group: 'funds', limit: 50 }, f))).items.map((x) => x.code_label).sort();
+
+    assert.equal((await store.getCrossSection({ group: 'funds', limit: 50 })).total, 8);
+    assert.deepEqual(await codes({ fund_category: 'money' }), ['110003', '110008']);
+    assert.deepEqual(await codes({ fund_category: 'bond' }), ['110002', '110005']);
+    assert.deepEqual(await codes({ fund_category: 'index' }), ['110001', '110004']);
+    assert.deepEqual(await codes({ fund_category: 'equity' }), ['110006']);
+
+    assert.deepEqual(await codes({ horizon: 'liquid' }), ['110003', '110007']);
+    assert.deepEqual(await codes({ horizon: 'short' }), ['110002', '110005', '110008']);
+    assert.deepEqual(await codes({ horizon: 'long' }), ['110001', '110004', '110006']);
+
+    const r12 = await codes({ risk_levels: ['R1', 'R2'] });
+    assert.deepEqual(r12, ['110002', '110003', '110005', '110007']);
+    assert.deepEqual(await codes({ risk_levels: 'R3,R4' }), ['110001', '110004', '110006', '110008']);
+
+    // 组合筛选
+    assert.deepEqual(await codes({ fund_category: 'bond', risk_levels: ['R2'], horizon: 'short' }), ['110002', '110005']);
+
+    // 分布统计同样按新筛选收敛样本，不受截面 limit 截断影响
+    const dAll = await store.getDistributionStats({ group: 'funds', unit_kind: 'income' });
+    assert.equal(dAll.count, 2, '两只 income 均披露 7 日年化');
+    const dR1 = await store.getDistributionStats({ group: 'funds', unit_kind: 'income', risk_levels: ['R1'] });
+    assert.equal(dR1.count, 1);
+    const dR3Short = await store.getDistributionStats({ group: 'funds', unit_kind: 'income', risk_levels: ['R3'], horizon: 'short', fund_category: 'money' });
+    assert.equal(dR3Short.count, 1);
+    const dLongMoney = await store.getDistributionStats({ group: 'funds', unit_kind: 'income', horizon: 'long', fund_category: 'money' });
+    assert.equal(dLongMoney.count, 0, '货币基金不匹配半年以上期限');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

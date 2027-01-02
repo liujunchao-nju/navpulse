@@ -5,7 +5,7 @@ import { encodeLedgerToken, decodeLedgerToken, decodeFragmentPack, extractFragme
 import { parseSmartPaste } from './pasteParser.js';
 import { ensureEntityUids } from './syncDiff.js';
 import { resolveConfirmedFields } from '../core/domain.js';
-import { getSortValue, getIntervalValue, intervalLabel, fmtPct, fmtMinBuyText, pickerItemMetrics, compareMatrixFor, caliberSummary } from '../data/metricPresentation.js';
+import { getSortValue, getIntervalValue, intervalLabel, fmtPct, fmtMinBuyText, pickerItemMetrics, compareMatrixFor, caliberSummary, matchHorizon, classifyFundCategory } from '../data/metricPresentation.js';
 
 const LEGACY_SYNC_LS_KEY = 'navpulse_sync_cfg_v1';
 const LS_PREFS_KEY = 'navpulse_ui_prefs_v2';
@@ -105,6 +105,7 @@ export function createAppRuntime(deps = {}) {
         sortBy: 'date', interval: '7d', available_risks: [],
         page: 1, pageSize: 40, items: [], total: 0, loading: false, dist: null,
         watchTab: 'all',
+        horizon: '', steadyOnly: false, fundCategory: '',
       },
 
       refreshing: false,
@@ -819,14 +820,20 @@ export function createAppRuntime(deps = {}) {
       this._pickerSeq = seq;
       if (!opts.silent) p.loading = true;
       try {
-        const snap = { tab: p.tab, keyword: p.keyword, manager: p.manager, risk: p.risk, onlyIncome: p.onlyIncome, onlyOpen: p.onlyOpen, sortBy: p.sortBy || 'date', page: p.page || 1, pageSize: p.pageSize || 40 };
+        const snap = {
+          tab: p.tab, keyword: p.keyword, manager: p.manager, risk: p.risk, onlyIncome: p.onlyIncome, onlyOpen: p.onlyOpen,
+          sortBy: p.sortBy || 'date', page: p.page || 1, pageSize: p.pageSize || 40,
+          horizon: p.horizon || '', steadyOnly: !!p.steadyOnly, fundCategory: p.tab === 'fund' ? (p.fundCategory || '') : '',
+        };
         if (snap.tab === 'watch') {
           const kw = String(snap.keyword || '').trim().toLowerCase();
           const allWatch = this.state.watchlistItems || [];
           const risks = Array.from(new Set(allWatch.map((it) => it.risk_level).filter(Boolean))).sort();
           let items = allWatch.filter((it) => !kw || `${it.name} ${it.code_label}`.toLowerCase().includes(kw));
-          if (snap.risk) items = items.filter((it) => it.risk_level === snap.risk);
+          if (snap.steadyOnly) items = items.filter((it) => it.risk_level === 'R1' || it.risk_level === 'R2');
+          else if (snap.risk) items = items.filter((it) => it.risk_level === snap.risk);
           if (snap.onlyIncome) items = items.filter((it) => it.unit_kind === 'income');
+          if (snap.horizon) items = items.filter((it) => matchHorizon(it, snap.horizon));
           const sorted = sortWatchlistPicker(items, snap.sortBy);
           if (seq !== this._pickerSeq) return;
           p.items = sorted.slice((snap.page - 1) * snap.pageSize, snap.page * snap.pageSize);
@@ -839,15 +846,22 @@ export function createAppRuntime(deps = {}) {
         const groupMap = { ccb: 'ccb', icbc: 'icbc', cmb: 'cmb', fund: 'funds', boc: 'bocwm', etf: 'etfs' };
         const group = groupMap[snap.tab] || 'ccb';
         const onlyOpen = snap.tab === 'fund' || snap.tab === 'etf' ? false : snap.onlyOpen;
+        const riskLevels = snap.steadyOnly ? ['R1', 'R2'] : undefined;
+        const riskLevelSingle = snap.steadyOnly ? '' : snap.risk;
         const [r, dist] = await Promise.all([
           this.market.getCrossSection({
-            group, keyword: snap.keyword, manager: snap.manager, risk_level: snap.risk,
+            group, keyword: snap.keyword, manager: snap.manager, risk_level: riskLevelSingle,
+            risk_levels: riskLevels, fund_category: snap.fundCategory || undefined, horizon: snap.horizon || undefined,
             unit_kind: snap.onlyIncome ? 'income' : undefined,
             sort_by: snap.sortBy,
             only_open: onlyOpen, offset: (snap.page - 1) * snap.pageSize, limit: snap.pageSize,
           }).catch((e) => ({ __err: e })),
           (snap.onlyIncome || snap.tab === 'ccb' || snap.tab === 'icbc')
-            ? this.market.getDistributionStats({ group, keyword: snap.keyword, manager: snap.manager, risk_level: snap.risk, unit_kind: 'income', only_open: onlyOpen }).catch(() => null)
+            ? this.market.getDistributionStats({
+              group, keyword: snap.keyword, manager: snap.manager, risk_level: riskLevelSingle,
+              risk_levels: riskLevels, fund_category: snap.fundCategory || undefined, horizon: snap.horizon || undefined,
+              unit_kind: 'income', only_open: onlyOpen,
+            }).catch(() => null)
             : Promise.resolve(null),
         ]);
         if (r && r.__err) {
@@ -871,10 +885,14 @@ export function createAppRuntime(deps = {}) {
         next.risk = '';
         next.manager = '';
         next.page = 1;
+        if (next.tab !== 'fund') next.fundCategory = '';
         if (next.tab === 'etf') next.onlyIncome = false;
         const sb = next.sortBy !== undefined ? next.sortBy : p.sortBy;
         if (next.tab === 'etf' && String(sb || '').indexOf('wanshou') === 0) next.sortBy = 'date';
       }
+      // 「只看 R1/R2 稳健」与风险下拉互斥兜底，避免口径打架
+      if ('steadyOnly' in next && next.steadyOnly && !('risk' in next)) next.risk = '';
+      if ('risk' in next && next.risk && !('steadyOnly' in next)) next.steadyOnly = false;
       Object.assign(p, next);
       if (!('page' in next)) p.page = 1;
       return this.loadPicker();
