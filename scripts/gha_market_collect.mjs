@@ -1255,25 +1255,37 @@ async function collectIcbc(ctx) {
   const pool = uniq([...subCodes, ...SEED_ICBC, ...retailSet, ...(state.userCodes.icbc || [])]).filter(Boolean);
   const lanePool = pool.filter((code) => laneForCode(code, totalLanes) === laneIdx);
   const emptyCooldownCutoff = Date.now() - 30 * DAY_MS;
+  const closedStaleCutoff = Date.now() - 60 * DAY_MS;
   const scored = [];
   let skippedEmpty = 0;
+  let skippedClosed = 0;
   for (const code of lanePool) {
     const pk = `icbc:${code}`;
     const curve = ctx.getCurve(pk);
     const cnt = curve && curve.rows ? curve.rows.length : 0;
     const meta = state.curveMeta[pk] || {};
+    const existingRow = part.groups.icbc[pk] || state.groups.icbc[pk];
     const isSub = ctx.subscribeByProvider.icbc.has(code);
     const isSeed = SEED_ICBC.includes(code);
     if (!isSub && !isSeed && cnt === 0 && Number(meta.empty_ms || 0) > emptyCooldownCutoff) {
       skippedEmpty++;
       continue;
     }
-    const prio = isSub ? 0 : (isSeed ? 1 : (!meta.attempted_ms && cnt === 0 ? 2 : (!meta.full_v2 ? 3 : (cnt < 200 ? 4 : 5))));
-    scored.push({ code, cnt, prio, needFull: !meta.full_v2 || cnt < 200, lastAttempt: Number(meta.attempted_ms || 0) });
+    // 已拉满历史且停更超 60 天的到期老产品：30 天巡检一次，把日常增量额度 100% 留给在售活跃产品
+    const lastNdStr = String((existingRow && existingRow[5]) || meta.nd || '').slice(0, 10);
+    const lastNdMs = /^\d{4}-\d{2}-\d{2}$/.test(lastNdStr) ? Date.parse(lastNdStr + 'T00:00:00Z') : NaN;
+    const isMaturedClosed = Boolean(meta.full_v2) && Number.isFinite(lastNdMs) && lastNdMs < closedStaleCutoff;
+    if (!isSub && !isSeed && isMaturedClosed && Number(meta.attempted_ms || 0) > emptyCooldownCutoff) {
+      skippedClosed++;
+      continue;
+    }
+    const needFull = !meta.full_v2 || (cnt < 200 && !isMaturedClosed);
+    const prio = isSub ? 0 : (isSeed ? 1 : (!meta.attempted_ms && cnt === 0 ? 2 : (!meta.full_v2 ? 3 : (isMaturedClosed ? 5 : 4))));
+    scored.push({ code, cnt, prio, needFull, lastAttempt: Number(meta.attempted_ms || 0) });
   }
   scored.sort((a, b) => (a.prio - b.prio) || (a.lastAttempt - b.lastAttempt) || (a.cnt - b.cnt) || cmpStr(a.code, b.code));
   const target = scored.slice(0, ctx.maxCurvesPerRun);
-  log(`icbc nav queue lane ${laneIdx}: pool=${lanePool.length}, skippedEmpty=${skippedEmpty}, planned=${target.length}`);
+  log(`icbc nav queue lane ${laneIdx}: pool=${lanePool.length}, skippedEmpty=${skippedEmpty}, skippedClosed=${skippedClosed}, planned=${target.length}`);
 
   let wafStreak = 0;
   let wafCircuit = false;
